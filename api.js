@@ -22,7 +22,10 @@
       });
       return fetch(URL_API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(daten) })
         .then(function (r) { if (!r.ok) throw new Error('Server nicht erreichbar (' + r.status + ')'); return r.json(); })
-        .then(function (j) { if (!j.ok) throw new Error(j.fehler || 'Unbekannter Fehler'); return j.daten; });
+        .then(function (j) { if (!j.ok) throw new Error(j.fehler || 'Unbekannter Fehler'); return j.daten; }, function (e) {
+          if (e instanceof TypeError || /NetworkError|Failed to fetch|Load failed/i.test(e.message)) throw new Error('Keine Verbindung zum Apps Script. Ist die Web-App mit Zugriff „Jeder“ bereitgestellt?');
+          throw e;
+        });
     },
     // Lädt eine Datei direkt in einen Drive-Ordner. fortschritt(0..1)
     hochladen: function (datei, folderId, token, fortschritt) {
