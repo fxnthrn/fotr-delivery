@@ -134,6 +134,7 @@ document.addEventListener('click', e => { if (!e.target.closest('.menu') && !e.t
 
 /* ---------- Galerie ---------- */
 function oeffne(g) {
+  if (!$('upBox').classList.contains('laeuft')) $('upBox').hidden = true;
   AKTIV = g; FILTER = 'alle';
   document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('an', x.dataset.f === 'alle'));
   $('vUebersicht').hidden = true; $('vDetail').hidden = false;
@@ -247,10 +248,26 @@ async function hochladen(liste) {
   const ziel = ORD.id, gal = AKTIV;
   let token;
   try { token = await uploadToken(); } catch (e) { return fehler(e); }
-  const platz = dateien.map(f => ({ id: 'tmp' + Math.random(), name: f.name, local: URL.createObjectURL(f), lade: 0, datei: f }));
+  const platz = dateien.map(f => ({ id: 'tmp' + Math.random(), name: f.name, local: URL.createObjectURL(f), lade: 0, datei: f, groesse: f.size || 1 }));
   ORD.fotos = platz.concat(ORD.fotos); zeigeFotos();
-  toast(dateien.length + (dateien.length > 1 ? ' Fotos werden' : ' Foto wird') + ' hochgeladen …');
   let ok = 0, fehl = 0, i = 0;
+  const start = Date.now(), gesamt = platz.reduce((s, p) => s + p.groesse, 0);
+  const box = $('upBox');
+  clearTimeout(box._weg);
+  box.hidden = false; box.className = 'upload laeuft';
+  const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0).replace('.', ',') + ' MB';
+  const balken = () => {
+    const geladen = platz.reduce((s, p) => s + (p.lade == null ? (p.fehler ? 0 : p.groesse) : p.lade * p.groesse), 0);
+    const anteil = Math.min(1, geladen / gesamt), fertig = ok + fehl;
+    $('upBar').style.width = (anteil * 100).toFixed(1) + '%';
+    $('upProz').textContent = Math.floor(anteil * 100) + '%';
+    $('upText').textContent = 'Upload · ' + Math.min(fertig + 1, platz.length) + ' von ' + platz.length;
+    const s = (Date.now() - start) / 1000, rate = geladen / Math.max(s, .5);
+    const rest = rate > 0 ? Math.round((gesamt - geladen) / rate) : 0;
+    $('upMeta').textContent = mb(geladen) + ' von ' + mb(gesamt) + (s > 2 && rest > 0 ? ' · noch ca. ' + (rest > 90 ? Math.round(rest / 60) + ' Min.' : rest + ' Sek.') : '');
+  };
+  balken();
+  const tick = setInterval(balken, 250);
   async function arbeiter() {
     while (i < platz.length) {
       const p = platz[i++];
@@ -269,6 +286,11 @@ async function hochladen(liste) {
     }
   }
   await Promise.all([arbeiter(), arbeiter(), arbeiter()]);
+  clearInterval(tick); balken();
+  box.className = 'upload ' + (fehl ? 'fehler' : 'fertig');
+  $('upText').textContent = fehl ? 'Upload beendet' : 'Upload fertig';
+  $('upMeta').textContent = ok + ' hochgeladen' + (fehl ? ' · ' + fehl + ' fehlgeschlagen' : '') + ' · ' + mb(gesamt);
+  box._weg = setTimeout(() => { box.hidden = true; }, fehl ? 12000 : 4000);
   ORD.fotos = ORD.fotos.filter(p => !p.fehler);
   if (AKTIV === gal && ORD.id === ziel) zeigeFotos();
   toast(fehl ? ok + ' hochgeladen, ' + fehl + ' fehlgeschlagen' : ok + (ok > 1 ? ' Fotos' : ' Foto') + ' hochgeladen');
