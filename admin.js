@@ -1,0 +1,417 @@
+/* Fox on the Run – Delivery · Verwaltung */
+{
+const $ = id => document.getElementById(id);
+const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+const toast = t => { const x = el('div', 'toast', t); document.body.appendChild(x); setTimeout(() => x.remove(), 2200); };
+const fmt = s => s ? new Date(s + 'T12:00:00').toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+const heute = t => { const d = new Date(); d.setDate(d.getDate() + t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+
+let TOKEN = null; try { TOKEN = localStorage.getItem('fotr-admin'); } catch (e) {}
+let GALERIEN = [], ANSICHT = 'liste', AKTIV = null, ORD = null, FILTER = 'alle', SORT = null, ZIEL = null, LINKS = [], LINK = null, FOTO = null;
+let UP = { token: null, bis: 0 };
+
+/* ---------- Server ---------- */
+function api(aktion, daten) {
+  return FOTR.api(aktion, Object.assign({ token: TOKEN }, daten || {})).catch(e => {
+    if (/neu anmelden/i.test(e.message)) { abmelden(); }
+    throw e;
+  });
+}
+function fehler(e) { toast(e && e.message ? e.message : 'Fehler'); console.error(e); }
+
+/* ---------- Anmeldung ---------- */
+let EINRICHTUNG = false;
+async function zeigeLogin() {
+  $('vLogin').hidden = false;
+  try {
+    const s = await FOTR.api('adminStatus');
+    EINRICHTUNG = !s.eingerichtet;
+  } catch (e) { $('lFehler').textContent = 'Server nicht erreichbar: ' + e.message; }
+  $('lCode').hidden = !EINRICHTUNG;
+  $('loginText').textContent = EINRICHTUNG
+    ? 'Ersteinrichtung: Gib den Einrichtungscode aus dem Apps Script ein und wähle dein Admin-Passwort (mindestens 8 Zeichen).'
+    : 'Dein Admin-Passwort.';
+  $('lPw').setAttribute('autocomplete', EINRICHTUNG ? 'new-password' : 'current-password');
+  setTimeout(() => (EINRICHTUNG ? $('lCode') : $('lPw')).focus(), 50);
+}
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('lFehler').textContent = '';
+  try {
+    const r = await FOTR.api('adminLogin', { pw: $('lPw').value, code: $('lCode').value.trim() });
+    TOKEN = r.token; try { localStorage.setItem('fotr-admin', TOKEN); } catch (e) {}
+    $('lPw').value = ''; $('lCode').value = '';
+    $('vLogin').hidden = true;
+    ladeListe();
+  } catch (err) { $('lFehler').textContent = err.message; }
+});
+function abmelden() {
+  TOKEN = null; try { localStorage.removeItem('fotr-admin'); } catch (e) {}
+  zeigeLogin();
+}
+$('abmelden').onclick = abmelden;
+
+/* ---------- Icons ---------- */
+const IC = {
+  schild: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg>',
+  dl: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg>',
+  stern: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg>',
+  uhr: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  mehr: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
+  ordner: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 6h6l2 2h10v11H3z"/></svg>',
+  bild: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#9a958a" stroke-width="1.4"><rect x="3" y="5" width="18" height="14"/><path d="M3 15l5-4 4 3 3-2 6 4"/></svg>'
+};
+const icons = e =>
+  '<span class="' + (e.passwort ? 'on' : '') + '" title="Passwortschutz">' + IC.schild + '</span>' +
+  '<span class="' + (e.download ? 'on' : '') + '" title="Download">' + IC.dl + '</span>' +
+  '<span class="' + (e.bewertung ? 'on' : '') + '" title="Bewertungen">' + IC.stern + '</span>' +
+  '<span class="' + (e.ablauf ? 'on' : '') + '" title="Ablaufdatum">' + IC.uhr + '</span>';
+function bildFeld(node, fileId, w) {
+  if (fileId) node.style.backgroundImage = 'url("' + FOTR.bild(fileId, w) + '")';
+  else { node.classList.add('leer'); node.innerHTML = IC.bild; }
+}
+
+/* ---------- Übersicht ---------- */
+async function ladeListe() {
+  $('liste').innerHTML = '<p class="laden lbl">Lade Galerien …</p>';
+  try { GALERIEN = await api('liste'); zeigeListe(); }
+  catch (e) { $('liste').innerHTML = ''; const p = el('p', 'fehlerzeile', 'Konnte Galerien nicht laden: ' + e.message); $('liste').appendChild(p); }
+}
+function zeigeListe() {
+  const q = $('filter').value.trim().toLowerCase();
+  const gs = GALERIEN.filter(g => g.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }));
+  const box = $('liste'); box.innerHTML = '';
+  if (!gs.length) { box.appendChild(el('p', 'lead', GALERIEN.length ? 'Keine Galerie gefunden.' : 'Noch keine Galerie. Leg oben deine erste an.')); return; }
+  const meta = g => g.anzahl + ' Dateien' + (g.bewertet ? ' · ' + g.bewertet + ' bewertet' : '') + ' · ' + fmt(g.geaendert);
+
+  if (ANSICHT === 'kacheln') {
+    const k = el('div', 'kacheln');
+    gs.forEach(g => {
+      const c = el('div', 'kachel'), b = el('div', 'bild');
+      bildFeld(b, g.cover, 600);
+      c.append(b, el('div', 't', g.name), el('div', 'm', meta(g)));
+      c.onclick = () => oeffne(g);
+      k.appendChild(c);
+    });
+    box.appendChild(k); return;
+  }
+  const gruppen = {};
+  gs.forEach(g => { const b = g.name.charAt(0).toUpperCase(); (gruppen[b] = gruppen[b] || []).push(g); });
+  Object.keys(gruppen).forEach(b => {
+    const sec = el('div', 'gruppe'); sec.appendChild(el('h2', null, b));
+    const th = el('div', 'thead');
+    th.innerHTML = '<span></span><span>Name</span><span>Dateien</span><span>Erstellt</span><span>Geändert</span><span>Einstellungen</span><span></span>';
+    sec.appendChild(th);
+    gruppen[b].forEach(g => {
+      const z = el('div', 'zeile'), t = el('div', 'thumb');
+      bildFeld(t, g.cover, 300);
+      const n = el('div', 'name', g.name); n.appendChild(el('span', 'mobil-meta', meta(g)));
+      const ic = el('div', 'icons'); ic.innerHTML = icons(g.flags);
+      const m = el('button', 'mehr'); m.innerHTML = IC.mehr; m.setAttribute('aria-label', 'Mehr');
+      m.onclick = ev => { ev.stopPropagation(); menu(ev, g); };
+      z.append(t, n, el('div', 'c-files', g.anzahl + ' Dateien'), el('div', 'c-erst', fmt(g.erstellt)), el('div', 'c-geaend', fmt(g.geaendert)), ic, m);
+      z.onclick = () => oeffne(g);
+      sec.appendChild(z);
+    });
+    box.appendChild(sec);
+  });
+}
+function menu(ev, g) {
+  schliesseMenu();
+  const m = el('div', 'menu'); m.id = 'menu';
+  [['Öffnen', () => oeffne(g)],
+   ['Teilen & Zugänge', () => { AKTIV = g; teilen(); }],
+   ['Umbenennen', () => { ZIEL = g; $('uName').value = g.name; auf('dUmb'); }],
+   ['Löschen', () => { ZIEL = g; $('delText').textContent = '„' + g.name + '“ wird mit allen Fotos in den Google-Drive-Papierkorb verschoben und ist dort 30 Tage wiederherstellbar. Alle Links dieser Galerie funktionieren danach nicht mehr.'; auf('dDel'); }, 'rot']
+  ].forEach(a => { const b = el('button', a[2] || '', a[0]); b.onclick = () => { schliesseMenu(); a[1](); }; m.appendChild(b); });
+  document.body.appendChild(m);
+  const r = ev.currentTarget.getBoundingClientRect();
+  m.style.top = Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 10) + 'px';
+  m.style.left = Math.max(10, r.right - m.offsetWidth) + 'px';
+}
+function schliesseMenu() { const m = $('menu'); if (m) m.remove(); }
+document.addEventListener('click', e => { if (!e.target.closest('.menu') && !e.target.closest('.mehr')) schliesseMenu(); });
+
+/* ---------- Galerie ---------- */
+function oeffne(g) {
+  AKTIV = g; FILTER = 'alle';
+  document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('an', x.dataset.f === 'alle'));
+  $('vUebersicht').hidden = true; $('vDetail').hidden = false;
+  $('dTitel').textContent = g.name; $('crumb').innerHTML = ''; $('ordner').innerHTML = ''; $('fotos').innerHTML = '';
+  $('dStat').textContent = 'Lade …';
+  scrollTo(0, 0);
+  ladeOrdner(g.folderId);
+}
+async function ladeOrdner(fid) {
+  try { ORD = await api('ordner', { id: AKTIV.id, folderId: fid }); zeigeDetail(); }
+  catch (e) { fehler(e); $('dStat').textContent = 'Konnte den Ordner nicht laden.'; }
+}
+function zeigeDetail() {
+  const c = $('crumb'); c.innerHTML = '';
+  const h = el('button', null, 'Galerien'); h.onclick = zurUebersicht; c.appendChild(h);
+  ORD.pfad.forEach((p, i) => {
+    c.appendChild(el('span', null, '›'));
+    const b = el('button', null, p.name); b.onclick = () => ladeOrdner(p.id); c.appendChild(b);
+  });
+  $('dTitel').textContent = ORD.pfad[ORD.pfad.length - 1].name;
+  $('dStat').textContent = ORD.fotos.length + ' Fotos' + (ORD.unter.length ? ' · ' + ORD.unter.length + ' Untergalerien' : '');
+
+  const od = $('ordner'); od.innerHTML = '';
+  ORD.unter.forEach(u => {
+    const b = el('button'); b.innerHTML = IC.ordner;
+    const t = el('div', null, u.name); t.appendChild(el('small', null, u.anzahl + ' Dateien')); b.appendChild(t);
+    b.onclick = () => ladeOrdner(u.id); od.appendChild(b);
+  });
+  od.hidden = !ORD.unter.length;
+  zeigeFotos();
+}
+function sichtbar() {
+  const b = ORD.bewertungen || {};
+  if (FILTER === 'bewertet') return ORD.fotos.filter(f => b[f.id]);
+  if (FILTER === '5') return ORD.fotos.filter(f => b[f.id] && b[f.id].s === 5);
+  return ORD.fotos;
+}
+function zeigeFotos() {
+  const f = $('fotos'); f.innerHTML = '';
+  const b = ORD.bewertungen || {};
+  const n = ORD.fotos.filter(x => b[x.id]).length;
+  $('sortHinweis').textContent = FILTER !== 'alle' ? 'Gefiltert: Verschieben geht nur in „Alle“.'
+    : ORD.fotos.length ? 'Ziehen zum Sortieren · Tippen für Optionen' + (n ? ' · ' + n + ' bewertet' : '') : 'Noch keine Fotos in diesem Ordner.';
+  sichtbar().forEach(p => {
+    const d = el('div', 'foto'); d.dataset.id = p.id;
+    const img = el('img'); img.loading = 'lazy'; img.alt = p.name; img.src = p.local || FOTR.bild(p.id, 400); d.appendChild(img);
+    if (b[p.id]) {
+      d.appendChild(el('span', 'sterne', '★'.repeat(b[p.id].s)));
+      if (b[p.id].n > 1) d.appendChild(el('span', 'n', b[p.id].n + '×'));
+    }
+    if (p.lade != null) { const l = el('div', 'lade'), i = el('i'); i.style.width = (p.lade * 100) + '%'; l.appendChild(i); d.appendChild(l); p._bar = i; }
+    d.onclick = () => { if (p.lade == null) fotoDialog(p); };
+    f.appendChild(d);
+  });
+  initSort();
+}
+function initSort() {
+  if (SORT) { SORT.destroy(); SORT = null; }
+  if (FILTER !== 'alle' || typeof Sortable === 'undefined') return;
+  SORT = Sortable.create($('fotos'), {
+    animation: 180, forceFallback: true, fallbackClass: 'sortfb', ghostClass: 'geist', chosenClass: 'gewaehlt',
+    delay: 200, delayOnTouchOnly: true, touchStartThreshold: 6, filter: '.hochladend',
+    onEnd: ev => {
+      if (ev.oldIndex === ev.newIndex) return;
+      const x = ORD.fotos.splice(ev.oldIndex, 1)[0]; ORD.fotos.splice(ev.newIndex, 0, x);
+      speichereReihenfolge();
+    }
+  });
+}
+let sortTimer;
+function speichereReihenfolge() {
+  clearTimeout(sortTimer);
+  sortTimer = setTimeout(() => {
+    api('reihenfolge', { id: AKTIV.id, folderId: ORD.id, ids: ORD.fotos.map(f => f.id) })
+      .then(() => toast('Reihenfolge gespeichert')).catch(fehler);
+  }, 600);
+}
+document.querySelectorAll('.seg button').forEach(b => {
+  b.onclick = () => { FILTER = b.dataset.f; document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('an', x === b)); zeigeFotos(); };
+});
+function zurUebersicht() { AKTIV = null; ORD = null; $('vDetail').hidden = true; $('vUebersicht').hidden = false; ladeListe(); }
+
+/* ---------- Foto-Optionen ---------- */
+function fotoDialog(p) {
+  FOTO = p;
+  $('fBild').src = p.local || FOTR.bild(p.id, 1200); $('fBild').alt = p.name;
+  const b = (ORD.bewertungen || {})[p.id];
+  $('fInfo').textContent = p.name + (b ? ' · bis zu ' + b.s + ' Sterne von ' + b.n + (b.n > 1 ? ' Personen' : ' Person') : '');
+  $('fOrig').href = FOTR.original(p.id);
+  auf('dFoto');
+}
+$('fCover').onclick = () => api('titelbild', { id: AKTIV.id, fileId: FOTO.id }).then(() => { AKTIV.cover = FOTO.id; $('dFoto').hidden = true; toast('Titelbild gesetzt'); }).catch(fehler);
+$('fLoeschen').onclick = () => {
+  if ($('fLoeschen').dataset.sicher !== '1') { $('fLoeschen').dataset.sicher = '1'; $('fLoeschen').textContent = 'Wirklich löschen?'; return; }
+  api('fotoLoeschen', { id: AKTIV.id, fileId: FOTO.id }).then(() => {
+    ORD.fotos = ORD.fotos.filter(f => f !== FOTO); $('dFoto').hidden = true; zeigeFotos(); toast('In den Drive-Papierkorb verschoben');
+  }).catch(fehler);
+};
+
+/* ---------- Upload ---------- */
+async function uploadToken() {
+  if (UP.token && Date.now() < UP.bis) return UP.token;
+  const r = await api('uploadToken');
+  UP = { token: r.token, bis: Date.now() + 45 * 60 * 1000 };
+  return UP.token;
+}
+async function hochladen(liste) {
+  if (!ORD) return;
+  const dateien = [].filter.call(liste, f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp|tiff?)$/i.test(f.name));
+  if (!dateien.length) return toast('Keine Bilddateien gefunden');
+  const ziel = ORD.id, gal = AKTIV;
+  let token;
+  try { token = await uploadToken(); } catch (e) { return fehler(e); }
+  const platz = dateien.map(f => ({ id: 'tmp' + Math.random(), name: f.name, local: URL.createObjectURL(f), lade: 0, datei: f }));
+  ORD.fotos = platz.concat(ORD.fotos); zeigeFotos();
+  toast(dateien.length + (dateien.length > 1 ? ' Fotos werden' : ' Foto wird') + ' hochgeladen …');
+  let ok = 0, fehl = 0, i = 0;
+  async function arbeiter() {
+    while (i < platz.length) {
+      const p = platz[i++];
+      for (let versuch = 0; versuch < 2; versuch++) {
+        try {
+          const r = await FOTR.hochladen(p.datei, ziel, token, x => { p.lade = x; if (p._bar) p._bar.style.width = (x * 100) + '%'; });
+          await api('uploadFertig', { id: gal.id, folderId: ziel, fileId: r.id, name: p.name });
+          p.id = r.id; delete p.lade; delete p.datei; if (r.local) p.local = r.local;
+          if (p._bar) p._bar.parentNode.remove();
+          ok++; break;
+        } catch (e) {
+          if (e.abgelaufen && versuch === 0) { UP.token = null; token = await uploadToken(); continue; }
+          fehl++; p.fehler = e.message; if (p._bar) p._bar.style.background = 'var(--rot)'; break;
+        }
+      }
+    }
+  }
+  await Promise.all([arbeiter(), arbeiter(), arbeiter()]);
+  ORD.fotos = ORD.fotos.filter(p => !p.fehler);
+  if (AKTIV === gal && ORD.id === ziel) zeigeFotos();
+  toast(fehl ? ok + ' hochgeladen, ' + fehl + ' fehlgeschlagen' : ok + (ok > 1 ? ' Fotos' : ' Foto') + ' hochgeladen');
+}
+$('datei').onchange = function () { hochladen(this.files); this.value = ''; };
+const drop = $('drop');
+const hatDateien = ev => ev.dataTransfer && [].indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0;
+['dragenter', 'dragover'].forEach(t => document.addEventListener(t, ev => { if (AKTIV && hatDateien(ev)) { ev.preventDefault(); drop.classList.add('aktiv'); } }));
+['dragleave', 'drop'].forEach(t => document.addEventListener(t, ev => { if (hatDateien(ev)) ev.preventDefault(); drop.classList.remove('aktiv'); }));
+document.addEventListener('drop', ev => { if (AKTIV && hatDateien(ev)) hochladen(ev.dataTransfer.files); });
+
+/* ---------- Dialoge ---------- */
+function auf(id) {
+  $(id).hidden = false;
+  const i = $(id).querySelector('.inp:not([readonly])');
+  if (i && matchMedia('(hover:hover)').matches) setTimeout(() => i.focus(), 50);
+}
+document.querySelectorAll('.dim').forEach(d => d.addEventListener('click', e => {
+  if (e.target === d || e.target.hasAttribute('data-zu')) {
+    d.hidden = true;
+    if (d.id === 'dFoto') { $('fLoeschen').dataset.sicher = ''; $('fLoeschen').textContent = 'Löschen'; }
+    if (d.id === 'dTeilen' && !AKTIV) ladeListe();
+  }
+}));
+function neueGalerie() { $('nName').value = ''; auf('dNeu'); }
+$('btnNeu').onclick = neueGalerie; $('tabNeu').onclick = neueGalerie;
+$('nOk').onclick = async () => {
+  const n = $('nName').value.trim(); if (!n) return;
+  $('nOk').disabled = true;
+  try {
+    const r = await api('erstelle', { name: n });
+    $('dNeu').hidden = true;
+    oeffne({ id: r.id, name: n, folderId: r.folderId, cover: '', anzahl: 0, flags: {} });
+    toast('Galerie angelegt');
+  } catch (e) { fehler(e); } finally { $('nOk').disabled = false; }
+};
+$('nName').addEventListener('keydown', e => { if (e.key === 'Enter') $('nOk').click(); });
+$('btnOrdner').onclick = () => { $('oName').value = ''; auf('dOrdner'); };
+$('oOk').onclick = async () => {
+  const n = $('oName').value.trim(); if (!n) return;
+  try { await api('unterordner', { id: AKTIV.id, parentId: ORD.id, name: n }); $('dOrdner').hidden = true; ladeOrdner(ORD.id); } catch (e) { fehler(e); }
+};
+$('oName').addEventListener('keydown', e => { if (e.key === 'Enter') $('oOk').click(); });
+$('uOk').onclick = async () => {
+  const n = $('uName').value.trim(); if (!n || !ZIEL) return;
+  try { await api('umbenennen', { id: ZIEL.id, name: n }); $('dUmb').hidden = true; ladeListe(); } catch (e) { fehler(e); }
+};
+$('delOk').onclick = async () => {
+  try { await api('loeschen', { id: ZIEL.id }); $('dDel').hidden = true; toast('In den Drive-Papierkorb verschoben'); ladeListe(); } catch (e) { fehler(e); }
+};
+
+/* ---------- Teilen & Zugänge ---------- */
+const linkUrl = (l, fid) => FOTR.basis.replace(/\/?$/, '/') + 'g/#' + l.code;
+function kopiere(t) {
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Link kopiert'), () => {
+    const i = $('eLink'); if (!$('pEdit').hidden) { i.value = t; i.select(); } toast('Bitte Link manuell kopieren');
+  });
+}
+async function teilen() {
+  $('pEdit').hidden = true; $('pListe').hidden = false;
+  $('tTitel').textContent = '„' + AKTIV.name + '“ teilen';
+  $('links').innerHTML = '<p class="laden lbl">Lade Links …</p>';
+  auf('dTeilen');
+  try { LINKS = await api('links', { id: AKTIV.id }); zeigeLinks(); } catch (e) { fehler(e); }
+}
+function zeigeLinks() {
+  const box = $('links'); box.innerHTML = '';
+  if (!LINKS.length) box.appendChild(el('p', 'sub', 'Noch kein Link. Erstelle einen, um die Galerie zu verschicken.'));
+  LINKS.forEach(l => {
+    const k = el('div', 'lk'), i = el('div', 'info'), nm = el('div', 'nm');
+    nm.appendChild(document.createTextNode(l.name || 'Ohne Namen'));
+    const st = l.status === 'gesperrt' ? ['Gesperrt', 'aus'] : l.status === 'abgelaufen' ? ['Abgelaufen', 'aus'] : ['Aktiv', ''];
+    nm.appendChild(el('span', 'badge ' + st[1], st[0]));
+    i.appendChild(nm);
+    i.appendChild(el('div', 'meta', (l.ablauf && l.datum ? (l.status === 'abgelaufen' ? 'Abgelaufen am ' : 'Gültig bis ') + fmt(l.datum) : 'Unbegrenzt gültig') + (l.passwort ? ' · mit Passwort' : '')));
+    const ic = el('div', 'icons'); ic.innerHTML = icons(l); i.appendChild(ic);
+    const c = el('button', 'btn', 'Kopieren'); c.onclick = () => kopiere(linkUrl(l));
+    const b = el('button', 'btn', 'Bearbeiten'); b.onclick = () => bearbeite(l);
+    k.append(i, c, b); box.appendChild(k);
+  });
+}
+function bearbeite(l) {
+  LINK = Object.assign({ pw: '' }, l);
+  $('pListe').hidden = true; $('pEdit').hidden = false;
+  $('eTitel').textContent = l.code ? 'Link für ' + (l.name || 'Kund:in') : 'Neuer Link';
+  $('eName').value = LINK.name || '';
+  $('eLink').value = l.code ? linkUrl(l) : 'Wird beim Speichern erstellt';
+  $('eKopieren').disabled = !l.code;
+  $('ePw').value = ''; $('ePw').placeholder = l.passwort ? 'Unverändert lassen oder neues eingeben' : 'Passwort';
+  $('eDatum').value = LINK.datum || '';
+  document.querySelectorAll('#pEdit .sw').forEach(s => s.classList.toggle('an', !!LINK[s.dataset.k]));
+  $('pwFeld').hidden = !LINK.passwort; $('abFeld').hidden = !LINK.ablauf;
+  $('eLoeschen').hidden = !l.code;
+}
+$('lNeu').onclick = () => bearbeite({ name: '', passwort: false, download: true, bewertung: true, ablauf: true, datum: heute(30), aktiv: true });
+document.querySelectorAll('#pEdit .sw').forEach(s => {
+  s.onclick = () => {
+    const k = s.dataset.k; LINK[k] = !LINK[k]; s.classList.toggle('an');
+    if (k === 'ablauf' && LINK.ablauf && !LINK.datum) { LINK.datum = heute(30); $('eDatum').value = LINK.datum; }
+    $('pwFeld').hidden = !LINK.passwort; $('abFeld').hidden = !LINK.ablauf;
+  };
+});
+document.querySelectorAll('.chips button').forEach(b => { b.onclick = () => { LINK.datum = heute(+b.dataset.t); $('eDatum').value = LINK.datum; }; });
+$('eName').oninput = function () { LINK.name = this.value; };
+$('ePw').oninput = function () { LINK.pw = this.value; };
+$('eDatum').oninput = function () { LINK.datum = this.value; };
+$('eKopieren').onclick = () => kopiere($('eLink').value);
+$('eZurueck').onclick = async () => {
+  if (LINK.passwort && !LINK.pw && !LINKS.some(l => l.code === LINK.code && l.passwort)) return toast('Bitte ein Passwort eingeben');
+  if (LINK.ablauf && !LINK.datum) return toast('Bitte ein Ablaufdatum wählen');
+  $('eZurueck').disabled = true;
+  try {
+    const neu = !LINK.code;
+    const l = await api('linkSpeichern', { id: AKTIV.id, link: Object.assign({}, LINK, { name: LINK.name || 'Kund:in' }) });
+    LINKS = LINKS.filter(x => x.code !== l.code).concat([l]);
+    if (neu) { bearbeite(l); kopiere(linkUrl(l)); toast('Link erstellt und kopiert'); }
+    else { $('pEdit').hidden = true; $('pListe').hidden = false; zeigeLinks(); toast('Gespeichert'); }
+  } catch (e) { fehler(e); } finally { $('eZurueck').disabled = false; }
+};
+$('eLoeschen').onclick = async () => {
+  if ($('eLoeschen').dataset.sicher !== '1') { $('eLoeschen').dataset.sicher = '1'; $('eLoeschen').textContent = 'Wirklich löschen?'; return; }
+  $('eLoeschen').dataset.sicher = ''; $('eLoeschen').textContent = 'Link löschen';
+  try {
+    await api('linkLoeschen', { id: AKTIV.id, code: LINK.code });
+    LINKS = LINKS.filter(x => x.code !== LINK.code);
+    $('pEdit').hidden = true; $('pListe').hidden = false; zeigeLinks(); toast('Link gelöscht, Zugang gesperrt');
+  } catch (e) { fehler(e); }
+};
+$('tVorschau').onclick = () => {
+  const l = LINKS.find(x => x.status === 'ok');
+  if (!l) return toast('Kein aktiver Link vorhanden');
+  window.open(linkUrl(l), '_blank');
+};
+$('btnTeilen').onclick = teilen; $('btnEinst').onclick = teilen;
+
+/* ---------- Navigation ---------- */
+$('filter').oninput = zeigeListe;
+$('tListe').onclick = function () { ANSICHT = 'liste'; this.classList.add('an'); $('tKacheln').classList.remove('an'); zeigeListe(); };
+$('tKacheln').onclick = function () { ANSICHT = 'kacheln'; this.classList.add('an'); $('tListe').classList.remove('an'); zeigeListe(); };
+$('topSuche').onclick = () => { if (AKTIV) zurUebersicht(); setTimeout(() => $('filter').focus(), 50); };
+document.querySelectorAll('[data-nav]').forEach(b => { b.onclick = () => { if (AKTIV) zurUebersicht(); }; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') document.querySelectorAll('.dim').forEach(d => d.hidden = true); });
+
+if (FOTR.demo) { const s = document.querySelector('.lead'); if (s) s.textContent = 'Demo-Modus mit Beispieldaten. Sobald das Apps Script verbunden ist, siehst du hier deine Galerien aus Google Drive.'; }
+if (TOKEN || FOTR.demo) { if (FOTR.demo) TOKEN = TOKEN || 'demo-admin'; ladeListe(); } else zeigeLogin();
+}
