@@ -19,9 +19,17 @@ Im Repository liegt nur die Oberfläche. Fotos, Passwörter und Bewertungen lieg
 7. Die URL in `config.js` eintragen (macht Claude für dich).
 8. Verwaltung öffnen → Einrichtungscode + neues Admin-Passwort (mind. 8 Zeichen) eingeben. Fertig.
 
+**Benachrichtigungen einrichten (einmalig):** Im Editor `benachrichtigungenEinrichten` auswählen → Ausführen → die neuen Berechtigungen (Mails senden, Trigger) erlauben. Danach laufen die Zusammenfassung und das automatische Privatschalten stündlich im Hintergrund. Einstellungen dazu in der Verwaltung unter „Einstellungen“.
+
 **Nach Änderungen am Script:** Bereitstellen → Bereitstellungen verwalten → Stift → Version „Neue Version“ → Bereitstellen. Die URL bleibt gleich.
 
 **Passwort vergessen:** Im Editor `adminPasswortZuruecksetzen` ausführen, neuen Einrichtungscode aus dem Protokoll verwenden.
+
+## Funktionen für Kund:innen
+- Sterne (1–5) und Kommentare pro Foto, „Auswahl abschicken“ mit optionaler Nachricht (danach gesperrt, du kannst sie in der Verwaltung wieder öffnen)
+- Diashow im Vollbild (Leertaste oder ▶), Download einzeln, als Auswahl oder alles als ZIP
+- Deutsch oder Englisch nach Browsersprache, umschaltbar unten auf der Seite
+- Datenschutzseite unter `g/datenschutz.html` – **Adresse noch eintragen** und rechtlich prüfen lassen
 
 ## Gut zu wissen
 

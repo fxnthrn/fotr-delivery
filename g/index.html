@@ -12,10 +12,11 @@
 <link rel="icon" type="image/png" href="../img/icon-192.png">
 <meta name="robots" content="noindex">
 <meta name="claude:search" content="Kundenansicht einer Fotogalerie: Passwortseite, großes Titelbild mit Galeriename, Untergalerien als Reiter, Fotoraster, Vollbildansicht zum Wischen mit Sternebewertung und Download. Schlichte, eckige Gestaltung mit schmaler Headline-Schrift, Creme-Grund und dunkler Vollbildansicht. Ähnlich einer Proofing-Galerie für Fotograf:innen.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<link rel="preconnect" href="https://lh3.googleusercontent.com">
+<link rel="preload" href="../fonts/Inter-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 @font-face{font-family:'New Title';src:url(../fonts/NewTitle-Variable.woff2) format('woff2');font-weight:200 700;font-display:swap}
+@font-face{font-family:'Inter';src:url(../fonts/Inter-Variable.woff2) format('woff2');font-weight:100 900;font-display:swap}
 @font-face{font-family:'Britney';src:url(../fonts/Britney-Variable.woff2) format('woff2');font-weight:300 900;font-display:swap}
 :root{--dunkel:#0E0E0D;--creme:#F3F0E8;--bg:#F4F2EE;--fg:#161614;--muted:#4A4840;--muted2:#7d7970;--line:#D6D1C6;--raised:#E2DED5;--acc:#E8622C;--stern:#E8622C;
   --d:'New Title',Anton,Impact,sans-serif;--a:Britney,'Playfair Display',Georgia,serif}
@@ -127,6 +128,7 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;paddin
       <div class="tabs" id="tabs" role="tablist" aria-label="Untergalerien"></div>
       <div class="werkz">
         <div class="seg" id="seg"><button class="an" data-f="alle">Alle</button><button data-f="bewertet">Bewertet</button></div>
+        <button class="dlall lbl fertigknopf" id="btnFertig" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 12l16-8-6 16-2-7z"/></svg><span></span></button>
         <button class="dlall lbl" id="btnWahl" title="Bilder auswählen"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="16" height="16"/><path d="M8 12l3 3 5-6"/></svg><span>Auswählen</span></button>
         <button class="dlall lbl" id="dlAll" title="Alle herunterladen"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg><span>Alle laden</span></button>
       </div>
@@ -134,6 +136,7 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;paddin
   </nav>
 
   <main>
+    <div class="fertigBox" id="fertigBox" hidden><b class="lbl"></b><span></span></div>
     <p class="info" id="info"></p>
     <div class="raster" id="raster"></div>
   </main>
@@ -147,7 +150,7 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;paddin
     </div>
     <div class="wb-spur" id="wbSpur" hidden><i id="wbBar"></i></div>
   </div>
-  <footer class="lbl"><span>© Fox on the Run Photography</span><span id="gueltig"></span></footer>
+  <footer class="lbl"><span>© Fox on the Run Photography</span><span id="gueltig"></span><span class="fusslinks"><a href="datenschutz.html" id="lnkDs"></a><button id="sprache"></button></span></footer>
 </div>
 
 <!-- ============ Vollbild ============ -->
@@ -172,15 +175,32 @@ footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;paddin
 <div class="lb" id="lb" hidden role="dialog" aria-label="Foto in groß">
   <div class="oben">
     <span class="z lbl" id="lbZahl"></span>
+    <button class="ib" id="lbPlay" aria-label="Diashow"><svg class="i-play" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l11 7-11 7z"/></svg><svg class="i-pause" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3v14H7zM14 5h3v14h-3z"/></svg></button>
+    <button class="ib" id="lbKom" aria-label="Kommentar"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 5h16v11H9l-5 4z"/></svg><i class="punkt"></i></button>
     <button class="ib" id="lbDl" title="Herunterladen" aria-label="Herunterladen"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg></button>
     <button class="ib" id="lbZu" aria-label="Schließen"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="spur" id="spur"></div>
   <button class="pfeil l" id="lbL" aria-label="Vorheriges Foto"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M15 5l-7 7 7 7"/></svg></button>
   <button class="pfeil r" id="lbR" aria-label="Nächstes Foto"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M9 5l7 7-7 7"/></svg></button>
+  <div class="komBox" id="komBox" hidden>
+    <textarea id="komText" maxlength="1000" rows="3"></textarea>
+    <div class="komFuss"><button class="lbl kom-weg" id="komLoeschen"></button><span></span><button class="lbl kom-alt" id="komAbbrechen"></button><button class="lbl kom-ok" id="komSpeichern"></button></div>
+  </div>
   <div class="unten"><div class="sterne" id="lbSterne" aria-label="Bewertung"></div></div>
+  <div class="diaspur" id="diaSpur" hidden><i></i></div>
 </div>
 
+<div class="sheet" id="dFertig" hidden role="dialog">
+  <div class="sh-in">
+    <p class="lbl" id="fTitel"></p>
+    <p class="sh-name" id="fZahl"></p>
+    <p id="fText" style="color:var(--muted)"></p>
+    <textarea id="fNachricht" rows="3" maxlength="2000"></textarea>
+    <button class="sh-go lbl" id="fOk"></button>
+    <button class="sh-alt lbl" id="fZu"></button>
+  </div>
+</div>
 <div class="sheet" id="sheet" hidden role="dialog" aria-label="Download bereit">
   <div class="sh-in">
     <p class="lbl" id="shTitel">Fertig geladen</p>
@@ -227,6 +247,33 @@ body.mitbar main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
 .sh-alt{height:48px;border:1px solid var(--line)}
 </style>
 <script src="../vendor/fflate.min.js"></script>
+<style>
+.lb .oben .ib{position:relative}
+.ib .i-pause{display:none}.lb.dia .ib .i-play{display:none}.lb.dia .ib .i-pause{display:block}
+.ib .punkt{position:absolute;right:9px;top:9px;width:8px;height:8px;border-radius:50%;background:var(--acc);display:none}
+.ib.hat .punkt{display:block}
+.komBox{margin:0 auto;width:min(640px,calc(100% - 32px));background:rgba(243,240,232,.08);padding:12px;display:flex;flex-direction:column;gap:10px}
+.komBox textarea,#fNachricht{width:100%;font:inherit;font-size:16px;padding:12px;border:1px solid #4a4840;background:rgba(14,14,13,.6);color:var(--creme);resize:vertical;outline:none}
+.komBox textarea:focus{border-color:var(--creme)}
+.komFuss{display:flex;gap:8px;align-items:center}.komFuss span{flex:1}
+.komFuss button{min-height:40px;padding:0 14px;color:var(--creme)}
+.kom-ok{background:var(--creme);color:var(--fg)!important}
+.kom-weg{color:#f0a48a!important}
+.diaspur{position:absolute;left:0;right:0;top:0;height:3px;background:rgba(243,240,232,.12)}
+.diaspur i{display:block;height:100%;width:0;background:var(--acc)}
+.lb.dia .diaspur i{animation:dia var(--dia,4s) linear forwards}
+@keyframes dia{to{width:100%}}
+.kachel .kom{position:absolute;right:8px;bottom:8px;width:28px;height:28px;border-radius:50%;background:var(--acc);color:#fff;display:grid;place-items:center}
+.waehlen .kachel .kom{display:none}
+.fertigknopf{background:var(--fg);color:var(--creme)}
+.fertigBox{display:flex;flex-direction:column;gap:4px;background:#fff;padding:16px 18px;margin:0 0 20px;max-width:620px;box-shadow:0 1px 2px rgba(22,22,20,.06),0 4px 14px rgba(22,22,20,.06)}
+.fertigBox b{color:var(--acc)}
+#fNachricht{background:#fff;color:var(--fg);border-color:var(--line)}
+.fusslinks{display:flex;gap:20px;align-items:center}
+.fusslinks button{font:inherit;letter-spacing:inherit;text-transform:inherit;color:inherit;min-height:32px}
+footer{align-items:center}
+@media (max-width:700px){.werkz .dlall{padding:0 14px;flex:none;min-width:48px;justify-content:center}.werkz .seg{flex:1}.werkz .seg button{padding:0 8px}.werkz{flex-wrap:wrap}.werkz .fertigknopf{order:9;flex:1 1 100%}.werkz .fertigknopf span{display:inline!important}}
+</style>
 <link rel="stylesheet" href="../weich.css">
 <script src="../bewegung.js"></script>
 <script src="../config.js"></script>

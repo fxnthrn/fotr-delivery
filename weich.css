@@ -129,3 +129,7 @@ button:active:not(:disabled), .btn:active, .btn-gelb:active { transform: scale(.
   .rein { opacity: 1; transform: none; }
   .foto img { opacity: 1; transform: none; }
 }
+
+/* Ergänzungen Dezember 2026 */
+.komBox, .fertigBox, .statkarte, .privat { border-radius: var(--r-m); }
+.komBox textarea, #fNachricht, .exp textarea, .einst select { border-radius: var(--r-s); }

@@ -106,7 +106,10 @@ function zeigeListe() {
     gruppen[b].forEach(g => {
       const z = el('div', 'zeile'), t = el('div', 'thumb');
       bildFeld(t, g.cover, 300);
-      const n = el('div', 'name', g.name); n.appendChild(el('span', 'mobil-meta', meta(g)));
+      const n = el('div', 'name', g.name);
+      if (g.abgeschickt) n.appendChild(el('small', null, g.abgeschickt > 1 ? g.abgeschickt + ' Auswahlen' : 'Auswahl da'));
+      if (g.privat) n.appendChild(el('small', 'priv', 'Privat'));
+      n.appendChild(el('span', 'mobil-meta', meta(g)));
       const ic = el('div', 'icons'); ic.innerHTML = icons(g.flags);
       const m = el('button', 'mehr'); m.innerHTML = IC.mehr; m.setAttribute('aria-label', 'Mehr');
       m.onclick = ev => { ev.stopPropagation(); menu(ev, g); };
@@ -156,6 +159,7 @@ function zeigeDetail() {
     const b = el('button', null, p.name); b.onclick = () => ladeOrdner(p.id); c.appendChild(b);
   });
   $('dTitel').textContent = ORD.pfad[ORD.pfad.length - 1].name;
+  $('privatBox').hidden = !ORD.privat;
   $('dStat').textContent = ORD.fotos.length + ' Fotos' + (ORD.unter.length ? ' · ' + ORD.unter.length + ' Untergalerien' : '');
 
   const od = $('ordner'); od.innerHTML = '';
@@ -169,7 +173,8 @@ function zeigeDetail() {
 }
 function sichtbar() {
   const b = ORD.bewertungen || {};
-  if (FILTER === 'bewertet') return ORD.fotos.filter(f => b[f.id]);
+  const k = ORD.kommentare || {};
+  if (FILTER === 'bewertet') return ORD.fotos.filter(f => b[f.id] || k[f.id]);
   if (FILTER === '5') return ORD.fotos.filter(f => b[f.id] && b[f.id].s === 5);
   return ORD.fotos;
 }
@@ -186,6 +191,8 @@ function zeigeFotos() {
       d.appendChild(el('span', 'sterne', '★'.repeat(b[p.id].s)));
       if (b[p.id].n > 1) d.appendChild(el('span', 'n', b[p.id].n + '×'));
     }
+    const ks = (ORD.kommentare || {})[p.id];
+    if (ks && ks.length) { const k = el('span', 'komm'); k.title = ks.map(x => x.von + ': ' + x.text).join('\n'); k.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M4 5h16v11H9l-5 4z"/></svg>'; d.appendChild(k); }
     if (p.lade != null) { const l = el('div', 'lade'), i = el('i'); i.style.width = (p.lade * 100) + '%'; l.appendChild(i); d.appendChild(l); p._bar = i; }
     d.onclick = () => { if (p.lade == null) fotoDialog(p); };
     f.appendChild(d);
@@ -225,6 +232,8 @@ function fotoDialog(p) {
   const b = (ORD.bewertungen || {})[p.id];
   $('fInfo').textContent = p.name + (b ? ' · bis zu ' + b.s + ' Sterne von ' + b.n + (b.n > 1 ? ' Personen' : ' Person') : '');
   $('fOrig').href = FOTR.original(p.id);
+  const fk = $('fKom'); fk.innerHTML = '';
+  ((ORD.kommentare || {})[p.id] || []).forEach(x => { const d = el('div', 'kommentar'); d.appendChild(el('b', null, x.von)); d.appendChild(document.createTextNode(x.text)); fk.appendChild(d); });
   auf('dFoto');
 }
 $('fCover').onclick = () => api('titelbild', { id: AKTIV.id, fileId: FOTO.id }).then(() => { AKTIV.cover = FOTO.id; $('dFoto').hidden = true; toast('Titelbild gesetzt'); }).catch(fehler);
@@ -440,6 +449,14 @@ $('delOk').onclick = async () => {
 };
 
 /* ---------- Teilen & Zugänge ---------- */
+function seit(iso) {
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (m < 2) return 'gerade eben';
+  if (m < 60) return 'vor ' + m + ' Min.';
+  const h = Math.round(m / 60); if (h < 24) return 'vor ' + h + ' Std.';
+  const d = Math.round(h / 24); return d === 1 ? 'gestern' : 'vor ' + d + ' Tagen';
+}
+function tagVor(n) { const d = new Date(); d.setDate(d.getDate() - n); return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }); }
 const linkUrl = (l, fid) => FOTR.basis.replace(/\/?$/, '/') + 'g/#' + l.code;
 function kopiere(t) {
   (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Link kopiert'), () => {
@@ -464,6 +481,31 @@ function zeigeLinks() {
     i.appendChild(nm);
     i.appendChild(el('div', 'meta', (l.ablauf && l.datum ? (l.status === 'abgelaufen' ? 'Abgelaufen am ' : 'Gültig bis ') + fmt(l.datum) : 'Unbegrenzt gültig') + (l.passwort ? ' · mit Passwort' : '')));
     const ic = el('div', 'icons'); ic.innerHTML = icons(l); i.appendChild(ic);
+    if (l.abgeschlossen) nm.appendChild(el('span', 'badge fertigb', 'Auswahl da'));
+    const stat = l.statistik;
+    if (stat) {
+      const z = el('div', 'statzeile');
+      const teil = (zahl, text) => { const s = el('span'); s.appendChild(el('b', null, String(zahl))); s.appendChild(document.createTextNode(' ' + text)); z.appendChild(s); };
+      teil(stat.aufrufe, stat.aufrufe === 1 ? 'Aufruf' : 'Aufrufe');
+      teil(stat.downloads, stat.downloads === 1 ? 'Download' : 'Downloads');
+      if (l.bewertung) { teil(stat.bewertet, 'bewertet'); teil(stat.kommentare, stat.kommentare === 1 ? 'Kommentar' : 'Kommentare'); }
+      z.appendChild(el('span', null, stat.zuletzt ? 'zuletzt aktiv ' + seit(stat.zuletzt) : 'noch nicht geöffnet'));
+      i.appendChild(z);
+      const max = Math.max(1, ...stat.tage), bk = el('div', 'balken');
+      bk.title = 'Aufrufe der letzten 14 Tage';
+      stat.tage.forEach((n, j) => { const b = el('i', n ? '' : 'null'); b.style.height = (n ? Math.max(12, n / max * 100) : 6) + '%'; b.title = n + ' am ' + tagVor(13 - j); bk.appendChild(b); });
+      i.appendChild(bk);
+      const ax = el('div', 'balkenachse'); ax.appendChild(el('span', null, 'vor 14 Tagen')); ax.appendChild(el('span', null, 'heute')); i.appendChild(ax);
+    }
+    if (l.abgeschlossen) {
+      const f = el('div', 'fertig');
+      f.appendChild(el('b', null, 'Auswahl abgeschickt am ' + fmt(l.abgeschlossen.zeit)));
+      if (l.abgeschlossen.nachricht) f.appendChild(document.createTextNode('„' + l.abgeschlossen.nachricht + '“'));
+      const o = el('button', 'btn', 'Wieder zum Bearbeiten öffnen');
+      o.onclick = async () => { try { await api('auswahlOeffnen', { id: AKTIV.id, code: l.code }); l.abgeschlossen = null; zeigeLinks(); toast('Auswahl ist wieder offen'); } catch (e) { fehler(e); } };
+      f.appendChild(el('br')); f.appendChild(o);
+      i.appendChild(f);
+    }
     const c = el('button', 'btn', 'Kopieren'); c.onclick = () => kopiere(linkUrl(l));
     const b = el('button', 'btn', 'Bearbeiten'); b.onclick = () => bearbeite(l);
     k.append(i, c, b); box.appendChild(k);
@@ -521,7 +563,84 @@ $('tVorschau').onclick = () => {
   if (!l) return toast('Kein aktiver Link vorhanden');
   window.open(linkUrl(l), '_blank');
 };
-$('btnTeilen').onclick = teilen; $('btnEinst').onclick = teilen;
+$('btnTeilen').onclick = teilen;
+
+/* ---------- Privat / Freigabe ---------- */
+$('btnFrei').onclick = async () => {
+  $('btnFrei').disabled = true;
+  try { await api('freigabe', { id: AKTIV.id, an: true }); toast('Fotos sind wieder freigegeben'); ladeOrdner(ORD.id); }
+  catch (e) { fehler(e); } finally { $('btnFrei').disabled = false; }
+};
+
+/* ---------- Export ---------- */
+let EXP = null;
+$('btnExport').onclick = async () => {
+  $('xText').value = 'Lade …'; $('xInfo').textContent = ''; auf('dExport');
+  try {
+    EXP = await api('export', { id: AKTIV.id });
+    const v = $('xVon'); v.innerHTML = '';
+    v.appendChild(Object.assign(el('option', null, 'Allen Links'), { value: '' }));
+    EXP.links.forEach(l => v.appendChild(Object.assign(el('option', null, l.name), { value: l.code })));
+    const mit = EXP.links.find(l => EXP.fotos.some(f => f.bewertungen.some(b => b.code === l.code)));
+    if (mit && EXP.links.length > 1) v.value = mit.code;
+    if (!EXP.fotos.some(f => f.bewertungen.some(b => b.sterne === 5))) $('xMin').value = '0';
+    exportieren();
+  } catch (e) { fehler(e); }
+};
+function exportieren() {
+  if (!EXP) return;
+  const von = $('xVon').value, min = $('xMin').value, fmtx = $('xFormat').value;
+  const liste = EXP.fotos.map(f => {
+    const b = f.bewertungen.filter(x => !von || x.code === von), k = f.kommentare.filter(x => !von || x.code === von);
+    return { f, b, k, s: b.reduce((m, x) => Math.max(m, x.sterne), 0) };
+  }).filter(x => min === 'k' ? x.k.length : min === '0' ? (x.s || x.k.length) : x.s >= +min)
+    .sort((a, b) => b.s - a.s || a.f.name.localeCompare(b.f.name, 'de', { numeric: true }));
+  const ohne = n => n.replace(/\.[^.]+$/, '');
+  const csv = v => '"' + String(v).replace(/"/g, '""') + '"';
+  let text = '';
+  if (fmtx === 'lr') text = liste.map(x => ohne(x.f.name)).join(', ');
+  else if (fmtx === 'zeilen') text = liste.map(x => x.f.name).join('\n');
+  else text = ['Datei;Untergalerie;Sterne;Von;Kommentar'].concat(liste.map(x =>
+    [x.f.name, x.f.ordner || '', x.s || '', [...new Set(x.b.map(y => y.von).concat(x.k.map(y => y.von)))].join(', '), x.k.map(y => (von ? '' : y.von + ': ') + y.text).join(' | ')].map(csv).join(';'))).join('\n');
+  $('xText').value = text;
+  $('xInfo').textContent = liste.length + (liste.length === 1 ? ' Foto' : ' Fotos');
+  $('xHilfe').hidden = fmtx !== 'lr';
+}
+['xVon', 'xMin', 'xFormat'].forEach(id => $(id).addEventListener('change', exportieren));
+$('xKopieren').onclick = () => {
+  (navigator.clipboard ? navigator.clipboard.writeText($('xText').value) : Promise.reject()).then(() => toast('Kopiert'), () => { $('xText').select(); toast('Bitte manuell kopieren'); });
+};
+$('xLaden').onclick = () => {
+  const csv = $('xFormat').value === 'csv';
+  const blob = new Blob([(csv ? '\ufeff' : '') + $('xText').value], { type: csv ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = AKTIV.name.replace(/[\\/:*?"<>|]+/g, '-') + ' – Auswahl.' + (csv ? 'csv' : 'txt');
+  document.body.appendChild(a); a.click(); a.remove();
+};
+
+/* ---------- Einstellungen ---------- */
+let EIN = null;
+async function einstellungenOeffnen() {
+  auf('dEinst');
+  try {
+    EIN = await api('einstellungenLesen');
+    $('sMail').value = EIN.mailAn || '';
+    $('sSofort').classList.toggle('an', !!EIN.sofort);
+    $('sPrivat').classList.toggle('an', !!EIN.privatNachAblauf);
+    $('sDigest').value = EIN.digest || 'tag';
+    $('sHinweis').hidden = !!EIN.eingerichtet;
+  } catch (e) { fehler(e); }
+}
+$('navEinst').onclick = einstellungenOeffnen; $('tabEinst').onclick = einstellungenOeffnen;
+$('sSofort').onclick = function () { this.classList.toggle('an'); };
+$('sPrivat').onclick = function () { this.classList.toggle('an'); };
+$('sOk').onclick = async () => {
+  $('sOk').disabled = true;
+  try {
+    EIN = await api('einstellungenSpeichern', { daten: { mailAn: $('sMail').value, sofort: $('sSofort').classList.contains('an'), digest: $('sDigest').value, privatNachAblauf: $('sPrivat').classList.contains('an') } });
+    $('dEinst').hidden = true; toast('Einstellungen gespeichert');
+  } catch (e) { fehler(e); } finally { $('sOk').disabled = false; }
+};
 
 /* ---------- Navigation ---------- */
 $('filter').oninput = zeigeListe;

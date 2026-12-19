@@ -80,8 +80,12 @@
     { id: 'g3', name: 'Hochzeit Lena & Tom', erstellt: tage(-20), geaendert: tage(-2), baum: ordner('Hochzeit Lena & Tom', 0, [ordner('Getting Ready', 18), ordner('Trauung', 30), ordner('Party', 42)]), links: [link({ code: 'demo', name: 'Lena & Tom', passwort: true, pw: 'lt2026', ablauf: true, datum: tage(70) }), link({ name: 'Gäste', download: false, bewertung: false, ablauf: true, datum: tage(30) }), link({ name: 'Für mich', bewertung: false })] },
     { id: 'g4', name: 'Portraits Studio Dezember', erstellt: tage(-6), geaendert: tage(-1), baum: ordner('Portraits Studio Dezember', 24), links: [link({ name: 'Studio', download: false })] }
   ];
-  var BEW = {}; // code -> {fileId: sterne}
+  var BEW = {}, KOM = {}, FERTIG = {}, EVT = {}; // je Link-Code
+  var EINST = { mailAn: 'alexanderschliephake@googlemail.com', sofort: true, digest: 'tag', privatNachAblauf: false, eingerichtet: false };
   G[2].baum.unter[1].fotos.slice(0, 9).forEach(function (f, i) { (BEW.demo = BEW.demo || {})[f.id] = (i % 5) + 1; });
+  KOM.demo = {}; KOM.demo[G[2].baum.unter[1].fotos[0].id] = 'Das hier bitte etwas wärmer, ist für die Karte.';
+  EVT.demo = { aufrufe: 14, downloads: 23, tage: [0, 0, 1, 0, 2, 0, 0, 3, 1, 0, 2, 4, 0, 1], zuletzt: new Date(Date.now() - 2 * 3600e3).toISOString() };
+  var gaeste = G[2].links[1].code; FERTIG[gaeste] = null;
 
   function alle(o) { return o.fotos.length + o.unter.reduce(function (s, u) { return s + alle(u); }, 0); }
   function finde(o, fid, pfad) {
@@ -94,7 +98,12 @@
   function status(l) { return !l.aktiv ? 'gesperrt' : (l.ablauf && l.datum && new Date(l.datum + 'T23:59:59') < new Date()) ? 'abgelaufen' : 'ok'; }
   function byCode(c) { for (var i = 0; i < G.length; i++) for (var j = 0; j < G[i].links.length; j++) if (G[i].links[j].code === c) return { g: G[i], l: G[i].links[j] }; throw new Error('Diesen Link gibt es nicht.'); }
   function cover(g) { var o = g.baum; while (o && !o.fotos.length && o.unter.length) o = o.unter[0]; return g.cover || (o && o.fotos[0] ? o.fotos[0].id : ''); }
-  function adminLink(l) { return { code: l.code, name: l.name, passwort: l.passwort, download: l.download, bewertung: l.bewertung, ablauf: l.ablauf, datum: l.datum, aktiv: l.aktiv, status: status(l) }; }
+  function adminLink(l) {
+    var e = EVT[l.code] || { aufrufe: 0, downloads: 0, tage: new Array(14).fill(0), zuletzt: '' };
+    return { code: l.code, name: l.name, passwort: l.passwort, download: l.download, bewertung: l.bewertung, ablauf: l.ablauf, datum: l.datum, aktiv: l.aktiv, status: status(l),
+      statistik: { aufrufe: e.aufrufe, downloads: e.downloads, tage: e.tage, zuletzt: e.zuletzt, bewertet: Object.keys(BEW[l.code] || {}).length, kommentare: Object.keys(KOM[l.code] || {}).length },
+      abgeschlossen: FERTIG[l.code] || null };
+  }
   function touch(g) { g.geaendert = tage(0); }
 
   var MOCK = {
@@ -105,7 +114,7 @@
         var ok = g.links.filter(function (l) { return status(l) === 'ok'; });
         var any = function (k) { return ok.some(function (l) { return !!l[k]; }); };
         var bew = {}; g.links.forEach(function (l) { Object.keys(BEW[l.code] || {}).forEach(function (f) { bew[f] = 1; }); });
-        return { id: g.id, name: g.name, folderId: g.baum.id, cover: cover(g), erstellt: g.erstellt, geaendert: g.geaendert, anzahl: alle(g.baum), bewertet: Object.keys(bew).length,
+        return { privat: !!g.privat, abgeschickt: g.links.filter(function (l) { return FERTIG[l.code]; }).length, id: g.id, name: g.name, folderId: g.baum.id, cover: cover(g), erstellt: g.erstellt, geaendert: g.geaendert, anzahl: alle(g.baum), bewertet: Object.keys(bew).length,
           flags: { passwort: any('passwort'), download: any('download'), bewertung: any('bewertung'), ablauf: any('ablauf') } };
       });
     },
@@ -118,7 +127,8 @@
     ordner: function (d) {
       var g = gal(d.id), r = finde(g.baum, d.folderId || g.baum.id); if (!r) throw new Error('Ordner nicht gefunden.');
       var bew = {}; g.links.forEach(function (l) { var b = BEW[l.code] || {}; Object.keys(b).forEach(function (f) { var x = bew[f] || (bew[f] = { s: 0, n: 0 }); x.s = Math.max(x.s, b[f]); x.n++; }); });
-      return { id: r.o.id, pfad: r.pfad, unter: r.o.unter.map(function (u) { return { id: u.id, name: u.name, anzahl: alle(u) }; }), fotos: r.o.fotos.slice(), bewertungen: bew };
+      var kom = {}; g.links.forEach(function (l) { var k = KOM[l.code] || {}; Object.keys(k).forEach(function (f) { (kom[f] = kom[f] || []).push({ von: l.name, text: k[f], zeit: tage(0) }); }); });
+      return { id: r.o.id, pfad: r.pfad, unter: r.o.unter.map(function (u) { return { id: u.id, name: u.name, anzahl: alle(u) }; }), fotos: r.o.fotos.slice(), bewertungen: bew, kommentare: kom, privat: !!g.privat };
     },
     unterordner: function (d) { var g = gal(d.id), r = finde(g.baum, d.parentId || g.baum.id); var u = { id: id('o'), name: d.name, fotos: [], unter: [] }; r.o.unter.push(u); touch(g); return { id: u.id }; },
     reihenfolge: function (d) { var g = gal(d.id), r = finde(g.baum, d.folderId), pos = {}; d.ids.forEach(function (x, i) { pos[x] = i; }); r.o.fotos.sort(function (a, b) { return pos[a.id] - pos[b.id]; }); touch(g); return true; },
@@ -148,8 +158,25 @@
       if (status(x.l) !== 'ok') throw new Error('Dieser Link ist nicht mehr gültig.');
       return { name: x.g.name, datum: x.g.erstellt.split('-').reverse().join('.'), cover: cover(x.g),
         link: { name: x.l.name, download: x.l.download, bewertung: x.l.bewertung, gueltigBis: x.l.ablauf ? x.l.datum : '' },
-        ordner: JSON.parse(JSON.stringify(x.g.baum)), bewertungen: Object.assign({}, BEW[x.l.code] || {}) };
+        ordner: JSON.parse(JSON.stringify(x.g.baum)), bewertungen: Object.assign({}, BEW[x.l.code] || {}),
+        kommentare: Object.assign({}, KOM[x.l.code] || {}), abgeschlossen: FERTIG[x.l.code] || null };
     },
-    bewerten: function (d) { var x = byCode(String(d.token).slice(2)); var b = BEW[x.l.code] || (BEW[x.l.code] = {}); if (d.sterne) b[d.fileId] = d.sterne; else delete b[d.fileId]; return { sterne: d.sterne }; }
+    kommentieren: function (d) { var x = byCode(String(d.token).slice(2)); if (FERTIG[x.l.code]) throw new Error('Deine Auswahl ist schon abgeschickt.'); var k = KOM[x.l.code] || (KOM[x.l.code] = {}); if (d.text) k[d.fileId] = d.text; else delete k[d.fileId]; return { text: d.text }; },
+    abschliessen: function (d) { var x = byCode(String(d.token).slice(2)); FERTIG[x.l.code] = { zeit: tage(0), nachricht: d.nachricht || '' }; return FERTIG[x.l.code]; },
+    auswahlOeffnen: function (d) { FERTIG[d.code] = null; return true; },
+    export: function (d) {
+      var g = gal(d.id), name = {}, erg = {};
+      (function lauf(o, p) { o.fotos.forEach(function (f) { name[f.id] = { id: f.id, name: f.name, ordner: p.join(' › ') }; }); o.unter.forEach(function (u) { lauf(u, p.concat(u.name)); }); })(g.baum, []);
+      var hol = function (id) { return erg[id] || (erg[id] = Object.assign({ bewertungen: [], kommentare: [] }, name[id])); };
+      g.links.forEach(function (l) {
+        Object.keys(BEW[l.code] || {}).forEach(function (f) { if (name[f]) hol(f).bewertungen.push({ code: l.code, von: l.name, sterne: BEW[l.code][f] }); });
+        Object.keys(KOM[l.code] || {}).forEach(function (f) { if (name[f]) hol(f).kommentare.push({ code: l.code, von: l.name, text: KOM[l.code][f] }); });
+      });
+      return { links: g.links.map(function (l) { return { code: l.code, name: l.name }; }), fotos: Object.keys(erg).map(function (k) { return erg[k]; }) };
+    },
+    einstellungenLesen: function () { return Object.assign({}, EINST); },
+    einstellungenSpeichern: function (d) { Object.assign(EINST, d.daten || {}); return Object.assign({}, EINST); },
+    freigabe: function (d) { gal(d.id).privat = !d.an; return true; },
+    bewerten: function (d) { var x = byCode(String(d.token).slice(2)); if (FERTIG[x.l.code]) throw new Error('Deine Auswahl ist schon abgeschickt.'); var b = BEW[x.l.code] || (BEW[x.l.code] = {}); if (d.sterne) b[d.fileId] = d.sterne; else delete b[d.fileId]; return { sterne: d.sterne }; }
   };
 })();

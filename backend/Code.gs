@@ -15,11 +15,15 @@ const MAX_FEHL = 10;        // falsche Passwörter pro Link ...
 const SPERRE_S = 900;       // ... sperren für 15 Minuten
 
 const T_GAL = 'Galerien', T_LINK = 'Links', T_BEW = 'Bewertungen', T_ORD = 'Reihenfolge';
+const T_KOM = 'Kommentare', T_EVT = 'Ereignisse', T_STAT = 'Status';
 const KOPF = {
   Galerien: ['id', 'name', 'folderId', 'erstellt', 'geaendert', 'anzahl', 'cover'],
   Links: ['code', 'galerieId', 'name', 'pwHash', 'salt', 'download', 'bewertung', 'ablauf', 'aktiv', 'erstellt'],
   Bewertungen: ['code', 'fileId', 'sterne', 'zeit'],
   Reihenfolge: ['folderId', 'ids'],
+  Kommentare: ['code', 'fileId', 'text', 'zeit'],
+  Ereignisse: ['code', 'typ', 'anzahl', 'zeit'],
+  Status: ['code', 'abgeschlossen', 'nachricht'],
 };
 
 // ===========================================================================
@@ -66,6 +70,19 @@ function adminPasswortZuruecksetzen() {
   const code = String(Math.floor(100000 + Math.random() * 900000));
   P.setProperty('EINRICHTUNG', code);
   Logger.log('Neuer Einrichtungscode: ' + code);
+}
+
+/**
+ * Einmal im Editor ausführen: richtet die stündliche Pflege ein
+ * (Zusammenfassungs-Mail, Freigaben nach Ablauf). Fragt beim ersten Mal
+ * nach der Berechtigung, Mails zu senden.
+ */
+function benachrichtigungenEinrichten() {
+  ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'pflege') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('pflege').timeBased().everyHours(1).create();
+  const P = PropertiesService.getScriptProperties();
+  if (!P.getProperty('LETZTE_MAIL')) P.setProperty('LETZTE_MAIL', String(Date.now()));
+  Logger.log('Fertig. Mails gehen an ' + einstellungen().mailAn + '. Kontingent heute: ' + MailApp.getRemainingDailyQuota());
 }
 
 // ===========================================================================
@@ -131,8 +148,11 @@ const OEFFENTLICH = {
   galerie(r) {
     const { link, gal } = kundeAus(r.token);
     const baum = baumVon(gal);
-    const bew = {};
+    const bew = {}, kom = {};
     zeilen(T_BEW).forEach(b => { if (b.code === link.code) bew[b.fileId] = Number(b.sterne); });
+    zeilen(T_KOM).forEach(k => { if (k.code === link.code) kom[k.fileId] = k.text; });
+    zaehleAufruf(link, r.token);
+    const st = statusVon(link.code);
     return {
       name: gal.name,
       datum: datumText(gal.erstellt),
@@ -140,6 +160,8 @@ const OEFFENTLICH = {
       link: { name: link.name, download: link.download, bewertung: link.bewertung, gueltigBis: link.ablauf || '' },
       ordner: baum,
       bewertungen: bew,
+      kommentare: kom,
+      abgeschlossen: st ? { zeit: isoTag(st.abgeschlossen), nachricht: st.nachricht } : null,
     };
   },
 
@@ -150,6 +172,7 @@ const OEFFENTLICH = {
     if (!inBaum(baumVon(gal), String(r.fileId)) && !istDateiInGalerie(r.fileId, gal)) throw new Error('Foto gehört nicht zur Galerie.');
     const f = DriveApp.getFileById(r.fileId);
     const b = f.getBlob();
+    ereignis(link.code, 'download', 1);
     return { name: f.getName(), typ: b.getContentType(), daten: Utilities.base64Encode(b.getBytes()) };
   },
 
@@ -157,7 +180,8 @@ const OEFFENTLICH = {
     const { link, gal } = kundeAus(r.token);
     if (!link.bewertung) throw new Error('Bewerten ist für diesen Link ausgeschaltet.');
     const sterne = Math.max(0, Math.min(5, Number(r.sterne) || 0));
-    if (!istDateiInGalerie(r.fileId, gal)) throw new Error('Foto gehört nicht zur Galerie.');
+    if (statusVon(link.code)) throw new Error('Deine Auswahl ist schon abgeschickt.');
+    if (!inBaum(baumVon(gal), String(r.fileId)) && !istDateiInGalerie(r.fileId, gal)) throw new Error('Foto gehört nicht zur Galerie.');
     const lock = LockService.getScriptLock();
     lock.waitLock(10000);
     try {
@@ -168,7 +192,37 @@ const OEFFENTLICH = {
       }
       if (sterne > 0) sh.appendRow([link.code, r.fileId, sterne, new Date()]);
     } finally { lock.releaseLock(); }
+    ereignis(link.code, 'bewertung', 1);
     return { sterne: sterne };
+  },
+
+  /** Kommentar zu einem Foto (leer = löschen). Ein Kommentar pro Link und Foto. */
+  kommentieren(r) {
+    const { link, gal } = kundeAus(r.token);
+    if (!link.bewertung) throw new Error('Kommentare sind für diesen Link ausgeschaltet.');
+    if (statusVon(link.code)) throw new Error('Deine Auswahl ist schon abgeschickt.');
+    if (!inBaum(baumVon(gal), String(r.fileId))) throw new Error('Foto gehört nicht zur Galerie.');
+    const text = String(r.text || '').trim().slice(0, 1000);
+    const lock = LockService.getScriptLock();
+    lock.waitLock(10000);
+    try {
+      loescheZeilen(T_KOM, z => z.code === link.code && z.fileId === String(r.fileId));
+      if (text) blatt(T_KOM).appendRow([link.code, String(r.fileId), text, new Date()]);
+    } finally { lock.releaseLock(); }
+    ereignis(link.code, 'kommentar', 1);
+    return { text: text };
+  },
+
+  /** Kund:in schickt die Auswahl ab: Bewertungen werden gesperrt, du bekommst eine Mail. */
+  abschliessen(r) {
+    const { link, gal } = kundeAus(r.token);
+    if (statusVon(link.code)) throw new Error('Deine Auswahl ist schon abgeschickt.');
+    const nachricht = String(r.nachricht || '').trim().slice(0, 2000);
+    blatt(T_STAT).appendRow([link.code, new Date(), nachricht]);
+    ereignis(link.code, 'abschluss', 1);
+    const E = einstellungen();
+    if (E.sofort) { try { auswahlMail(link, gal, nachricht); } catch (e) { console.error(e); } }
+    return { zeit: isoTag(new Date()) };
   },
 };
 
@@ -188,6 +242,8 @@ const ADMIN = {
         id: g.id, name: g.name, folderId: g.folderId, cover: g.cover || '',
         erstellt: isoTag(g.erstellt), geaendert: isoTag(g.geaendert), anzahl: Number(g.anzahl) || 0,
         bewertet: new Set(bew.filter(b => codes.indexOf(b.code) >= 0).map(b => b.fileId)).size,
+        privat: PropertiesService.getScriptProperties().getProperty('frei:' + g.id) === '0',
+        abgeschickt: ls.filter(l => statusVon(l.code)).length,
         flags: {
           passwort: ok.some(l => !!l.pwHash), download: ok.some(l => l.download),
           bewertung: ok.some(l => l.bewertung), ablauf: ok.some(l => !!l.ablauf),
@@ -225,6 +281,7 @@ const ADMIN = {
     const codes = zeilen(T_LINK).filter(l => l.galerieId === g.id).map(l => l.code);
     loescheZeilen(T_LINK, z => z.galerieId === g.id);
     loescheZeilen(T_BEW, z => codes.indexOf(z.code) >= 0);
+    [T_KOM, T_EVT, T_STAT].forEach(t => loescheZeilen(t, z => codes.indexOf(z.code) >= 0));
     return true;
   },
 
@@ -233,16 +290,27 @@ const ADMIN = {
     const g = galerie(r.id);
     const fid = r.folderId || g.folderId;
     if (!istInnerhalb(fid, g.folderId)) throw new Error('Ordner gehört nicht zur Galerie.');
-    const f = DriveApp.getFolderById(fid);
-    const unter = [];
-    const it = f.getFolders();
-    while (it.hasNext()) {
-      const u = it.next();
-      unter.push({ id: u.getId(), name: u.getName(), anzahl: zaehle(u) });
+    const cache = CacheService.getScriptCache(), ck = 'ord:' + fid + ':' + version(g.id);
+    let liste = null;
+    try { liste = JSON.parse(cache.get(ck) || 'null'); } catch (e) {}
+    if (!liste) {
+      const f = DriveApp.getFolderById(fid);
+      const u0 = [];
+      const it = f.getFolders();
+      while (it.hasNext()) { const u = it.next(); u0.push({ id: u.getId(), name: u.getName(), anzahl: zaehle(u) }); }
+      u0.sort(nachName);
+      liste = { unter: u0, fotos: fotosVon(f) };
+      try { cache.put(ck, JSON.stringify(liste), 21600); } catch (e) {}
     }
-    unter.sort(nachName);
-    const fotos = fotosVon(f);
-    const codes = zeilen(T_LINK).filter(l => l.galerieId === g.id).map(l => l.code);
+    const unter = liste.unter, fotos = liste.fotos;
+    const lsAlle = zeilen(T_LINK).filter(l => l.galerieId === g.id);
+    const codes = lsAlle.map(l => l.code);
+    const linkName = {}; lsAlle.forEach(l => (linkName[l.code] = l.name));
+    const kom = {};
+    zeilen(T_KOM).forEach(k => {
+      if (codes.indexOf(k.code) < 0) return;
+      (kom[k.fileId] = kom[k.fileId] || []).push({ von: linkName[k.code], text: k.text, zeit: isoTag(k.zeit) });
+    });
     const bew = {};
     zeilen(T_BEW).forEach(b => {
       if (codes.indexOf(b.code) < 0) return;
@@ -254,7 +322,8 @@ const ADMIN = {
       const gesamt = fotos.length + unter.reduce((s, u) => s + u.anzahl, 0);
       if (gesamt !== Number(g.anzahl)) setzeFeld(T_GAL, 'id', g.id, 'anzahl', gesamt);
     }
-    return { id: fid, pfad: pfadVon(fid, g.folderId), unter: unter, fotos: fotos, bewertungen: bew };
+    return { id: fid, pfad: pfadVon(fid, g.folderId), unter: unter, fotos: fotos, bewertungen: bew, kommentare: kom,
+      privat: PropertiesService.getScriptProperties().getProperty('frei:' + g.id) === '0' };
   },
 
   unterordner(r) {
@@ -327,13 +396,35 @@ const ADMIN = {
 
   links(r) {
     galerie(r.id);
-    return zeilen(T_LINK).filter(l => l.galerieId === r.id).map(linkFuerAdmin);
+    const evt = zeilen(T_EVT), bew = zeilen(T_BEW), kom = zeilen(T_KOM);
+    const heute = new Date(); heute.setHours(0, 0, 0, 0);
+    return zeilen(T_LINK).filter(l => l.galerieId === r.id).map(l => {
+      const a = linkFuerAdmin(l), es = evt.filter(e => e.code === l.code);
+      const tage = new Array(14).fill(0);
+      let zuletzt = 0;
+      es.forEach(e => {
+        const t = e.zeit instanceof Date ? e.zeit : new Date(e.zeit);
+        if (t.getTime() > zuletzt) zuletzt = t.getTime();
+        if (e.typ !== 'aufruf') return;
+        const d = Math.floor((heute - new Date(t.getFullYear(), t.getMonth(), t.getDate())) / 864e5);
+        if (d >= 0 && d < 14) tage[13 - d] += Number(e.anzahl) || 1;
+      });
+      const summe = typ => es.filter(e => e.typ === typ).reduce((s, e) => s + (Number(e.anzahl) || 1), 0);
+      const st = statusVon(l.code);
+      a.statistik = {
+        aufrufe: summe('aufruf'), downloads: summe('download'), tage: tage,
+        bewertet: bew.filter(b => b.code === l.code).length, kommentare: kom.filter(k => k.code === l.code).length,
+        zuletzt: zuletzt ? new Date(zuletzt).toISOString() : '',
+      };
+      a.abgeschlossen = st ? { zeit: isoTag(st.abgeschlossen), nachricht: st.nachricht } : null;
+      return a;
+    });
   },
 
   linkSpeichern(r) {
     const g = galerie(r.id);
     const d = r.link || {};
-    if (!d.code) return linkFuerAdmin(neuerLink(g.id, d));
+    if (!d.code) { const neu = linkFuerAdmin(neuerLink(g.id, d)); pruefeFreigabe(g); return neu; }
     const sh = blatt(T_LINK);
     const werte = sh.getDataRange().getValues();
     for (let i = 1; i < werte.length; i++) {
@@ -346,6 +437,7 @@ const ADMIN = {
         String(d.name || 'Kund:in'), pwHash, salt, !!d.download, !!d.bewertung,
         d.ablauf && d.datum ? String(d.datum) : '', d.aktiv !== false,
       ]]);
+      pruefeFreigabe(g);
       return linkFuerAdmin(zeilen(T_LINK).find(l => l.code === d.code));
     }
     throw new Error('Link nicht gefunden.');
@@ -353,7 +445,49 @@ const ADMIN = {
 
   linkLoeschen(r) {
     loescheZeilen(T_LINK, z => z.code === r.code && z.galerieId === r.id);
-    loescheZeilen(T_BEW, z => z.code === r.code);
+    [T_BEW, T_KOM, T_EVT, T_STAT].forEach(t => loescheZeilen(t, z => z.code === r.code));
+    return true;
+  },
+
+  /** Abgeschickte Auswahl wieder zum Bearbeiten öffnen. */
+  auswahlOeffnen(r) {
+    galerie(r.id);
+    loescheZeilen(T_STAT, z => z.code === r.code);
+    return true;
+  },
+
+  /** Alle bewerteten oder kommentierten Fotos einer Galerie für den Export. */
+  export(r) {
+    const g = galerie(r.id);
+    const ls = zeilen(T_LINK).filter(l => l.galerieId === g.id);
+    const name = {}; ls.forEach(l => (name[l.code] = l.name));
+    const fotos = {};
+    (function lauf(o, pfad) {
+      o.fotos.forEach(f => (fotos[f.id] = { id: f.id, name: f.name, ordner: pfad.join(' › ') }));
+      o.unter.forEach(u => lauf(u, pfad.concat(u.name)));
+    })(baumVon(g), []);
+    const erg = {};
+    const hol = id => erg[id] || (erg[id] = Object.assign({ bewertungen: [], kommentare: [] }, fotos[id]));
+    zeilen(T_BEW).forEach(b => { if (name[b.code] != null && fotos[b.fileId]) hol(b.fileId).bewertungen.push({ code: b.code, von: name[b.code], sterne: Number(b.sterne) }); });
+    zeilen(T_KOM).forEach(k => { if (name[k.code] != null && fotos[k.fileId]) hol(k.fileId).kommentare.push({ code: k.code, von: name[k.code], text: k.text }); });
+    return { links: ls.map(l => ({ code: l.code, name: l.name })), fotos: Object.keys(erg).map(k => erg[k]) };
+  },
+
+  einstellungenLesen() { return einstellungen(); },
+
+  einstellungenSpeichern(r) {
+    const P = PropertiesService.getScriptProperties(), d = r.daten || {};
+    if (d.mailAn != null) P.setProperty('MAIL_AN', String(d.mailAn).trim());
+    if (d.sofort != null) P.setProperty('MAIL_SOFORT', d.sofort ? '1' : '0');
+    if (d.digest != null) P.setProperty('MAIL_DIGEST', ['aus', 'stunde', 'tag'].indexOf(d.digest) >= 0 ? d.digest : 'tag');
+    if (d.privatNachAblauf != null) P.setProperty('PRIVAT_NACH_ABLAUF', d.privatNachAblauf ? '1' : '0');
+    return einstellungen();
+  },
+
+  /** Freigabe einer Galerie von Hand an- oder ausschalten. */
+  freigabe(r) {
+    const g = galerie(r.id);
+    setzeFreigabe(g, !!r.an);
     return true;
   },
 };
@@ -500,6 +634,136 @@ function pfadVon(fid, rootId) {
 }
 
 // ===========================================================================
+// Ereignisse, Auswahl, Benachrichtigungen, Freigaben
+// ===========================================================================
+
+function ereignis(code, typ, anzahl) {
+  try { blatt(T_EVT).appendRow([code, typ, anzahl || 1, new Date()]); } catch (e) { console.error(e); }
+}
+
+/** Aufruf höchstens alle 30 Minuten pro Gerät zählen; erster Aufruf eines Links meldet sich sofort. */
+function zaehleAufruf(link, token) {
+  const cache = CacheService.getScriptCache();
+  const key = 'auf:' + link.code + ':' + String(token || '').slice(-12);
+  if (cache.get(key)) return;
+  cache.put(key, '1', 1800);
+  const erster = !zeilen(T_EVT).some(e => e.code === link.code && e.typ === 'aufruf');
+  ereignis(link.code, 'aufruf', 1);
+  if (erster && link.name !== 'Für mich' && einstellungen().sofort) {
+    const gal = zeilen(T_GAL).find(g => g.id === link.galerieId);
+    try { sendeMail('„' + link.name + '“ hat „' + (gal ? gal.name : '') + '“ geöffnet',
+      '<p><b>' + esc(link.name) + '</b> hat die Galerie <b>' + esc(gal ? gal.name : '') + '</b> zum ersten Mal geöffnet.</p>'); } catch (e) { console.error(e); }
+  }
+}
+
+function statusVon(code) {
+  return zeilen(T_STAT).find(s => s.code === code) || null;
+}
+
+function einstellungen() {
+  const P = PropertiesService.getScriptProperties();
+  return {
+    mailAn: P.getProperty('MAIL_AN') || Session.getEffectiveUser().getEmail(),
+    sofort: P.getProperty('MAIL_SOFORT') !== '0',
+    digest: P.getProperty('MAIL_DIGEST') || 'tag',
+    privatNachAblauf: P.getProperty('PRIVAT_NACH_ABLAUF') === '1',
+    eingerichtet: ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'pflege'),
+  };
+}
+
+function esc(t) {
+  return String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function sendeMail(betreff, html) {
+  const E = einstellungen();
+  if (!E.mailAn || MailApp.getRemainingDailyQuota() < 1) return;
+  MailApp.sendEmail({
+    to: E.mailAn, name: 'Fox on the Run Delivery', subject: betreff,
+    htmlBody: '<div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#161614">' + html +
+      '<p style="color:#7d7970;font-size:12px;margin-top:24px">Fox on the Run · Delivery · <a href="https://fxnthrn.github.io/fotr-delivery/">Verwaltung öffnen</a></p></div>',
+  });
+}
+
+function auswahlMail(link, gal, nachricht) {
+  const name = {};
+  (function lauf(o, pfad) { o.fotos.forEach(f => (name[f.id] = { n: f.name, o: pfad.join(' › ') })); o.unter.forEach(u => lauf(u, pfad.concat(u.name))); })(baumVon(gal), []);
+  const bew = zeilen(T_BEW).filter(b => b.code === link.code && name[b.fileId]).sort((a, b) => b.sterne - a.sterne);
+  const kom = {}; zeilen(T_KOM).forEach(k => { if (k.code === link.code) kom[k.fileId] = k.text; });
+  const ohneEndung = n => n.replace(/\.[^.]+$/, '');
+  let html = '<p><b>' + esc(link.name) + '</b> hat die Auswahl für <b>' + esc(gal.name) + '</b> abgeschickt: ' + bew.length + ' bewertete Fotos.</p>';
+  if (nachricht) html += '<blockquote style="border-left:3px solid #E8622C;margin:0;padding:4px 12px">' + esc(nachricht).replace(/\n/g, '<br>') + '</blockquote>';
+  [5, 4, 3, 2, 1].forEach(s => {
+    const l = bew.filter(b => Number(b.sterne) === s);
+    if (!l.length) return;
+    html += '<h3 style="margin:18px 0 6px">' + '★'.repeat(s) + ' (' + l.length + ')</h3><ul style="margin:0;padding-left:18px">' +
+      l.map(b => '<li>' + esc(name[b.fileId].n) + (name[b.fileId].o ? ' <span style="color:#7d7970">· ' + esc(name[b.fileId].o) + '</span>' : '') + (kom[b.fileId] ? '<br><i>„' + esc(kom[b.fileId]) + '“</i>' : '') + '</li>').join('') + '</ul>';
+  });
+  const nurKom = Object.keys(kom).filter(id => !bew.some(b => b.fileId === id) && name[id]);
+  if (nurKom.length) html += '<h3 style="margin:18px 0 6px">Kommentare</h3><ul>' + nurKom.map(id => '<li>' + esc(name[id].n) + ': <i>„' + esc(kom[id]) + '“</i></li>').join('') + '</ul>';
+  if (bew.length) html += '<p style="margin-top:18px"><b>Für Lightroom</b> (Bibliotheksfilter › Text › Dateiname › Enthält):<br><code>' + esc(bew.map(b => ohneEndung(name[b.fileId].n)).join(', ')) + '</code></p>';
+  sendeMail('Auswahl von ' + link.name + ': ' + gal.name, html);
+}
+
+/** Stündlich per Trigger: Zusammenfassung und Freigaben pflegen. */
+function pflege() {
+  const P = PropertiesService.getScriptProperties();
+  const E = einstellungen();
+  // Freigaben
+  const links = zeilen(T_LINK);
+  zeilen(T_GAL).forEach(g => {
+    const aktiv = links.some(l => l.galerieId === g.id && linkStatus(l) === 'ok');
+    const frei = P.getProperty('frei:' + g.id) !== '0';
+    if (E.privatNachAblauf && !aktiv && frei) setzeFreigabe(g, false);
+  });
+  // Zusammenfassung
+  if (E.digest === 'aus') return;
+  const letzte = Number(P.getProperty('LETZTE_MAIL') || 0);
+  const jetzt = new Date();
+  if (E.digest === 'tag' && (jetzt.getHours() !== 19 || Date.now() - letzte < 20 * 3600e3)) return;
+  const evt = zeilen(T_EVT).filter(e => (e.zeit instanceof Date ? e.zeit.getTime() : 0) > letzte && e.typ !== 'abschluss');
+  P.setProperty('LETZTE_MAIL', String(Date.now()));
+  if (!evt.length) return;
+  const lk = {}; links.forEach(l => (lk[l.code] = l));
+  const gal = {}; zeilen(T_GAL).forEach(g => (gal[g.id] = g));
+  const proLink = {};
+  evt.forEach(e => {
+    const x = proLink[e.code] || (proLink[e.code] = { aufruf: 0, download: 0, bewertung: 0, kommentar: 0 });
+    x[e.typ] = (x[e.typ] || 0) + (Number(e.anzahl) || 1);
+  });
+  const zeilenHtml = Object.keys(proLink).filter(c => lk[c]).map(c => {
+    const x = proLink[c], l = lk[c], g = gal[l.galerieId];
+    const teile = [];
+    if (x.aufruf) teile.push(x.aufruf + '× geöffnet');
+    if (x.bewertung) teile.push(x.bewertung + ' Bewertungen');
+    if (x.kommentar) teile.push(x.kommentar + ' Kommentare');
+    if (x.download) teile.push(x.download + ' Downloads');
+    return '<li><b>' + esc(l.name) + '</b> · ' + esc(g ? g.name : '') + '<br>' + teile.join(' · ') + '</li>';
+  });
+  if (!zeilenHtml.length) return;
+  sendeMail('Aktivität in deinen Galerien', '<p>Das ist seit der letzten Zusammenfassung passiert:</p><ul>' + zeilenHtml.join('') + '</ul>');
+}
+
+/** Schaltet die Freigabe aller Dateien einer Galerie ein oder aus. */
+function setzeFreigabe(g, an) {
+  const lauf = folder => {
+    folder.setSharing(an ? DriveApp.Access.ANYONE_WITH_LINK : DriveApp.Access.PRIVATE, an ? DriveApp.Permission.VIEW : DriveApp.Permission.NONE);
+    const f = folder.getFiles();
+    while (f.hasNext()) f.next().setSharing(an ? DriveApp.Access.ANYONE_WITH_LINK : DriveApp.Access.PRIVATE, an ? DriveApp.Permission.VIEW : DriveApp.Permission.NONE);
+    const u = folder.getFolders();
+    while (u.hasNext()) lauf(u.next());
+  };
+  lauf(DriveApp.getFolderById(g.folderId));
+  PropertiesService.getScriptProperties().setProperty('frei:' + g.id, an ? '1' : '0');
+}
+
+/** Ist ein Link wieder aktiv, Galerie wieder freigeben. */
+function pruefeFreigabe(g) {
+  if (PropertiesService.getScriptProperties().getProperty('frei:' + g.id) !== '0') return;
+  if (zeilen(T_LINK).some(l => l.galerieId === g.id && linkStatus(l) === 'ok')) setzeFreigabe(g, true);
+}
+
+// ===========================================================================
 // Links und Tokens
 // ===========================================================================
 
@@ -570,7 +834,11 @@ function hash(salt, pw) {
 // ===========================================================================
 
 function blatt(name) {
-  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(name);
+  if (!sh && KOPF[name] && [T_KOM, T_EVT, T_STAT].indexOf(name) >= 0) {
+    sh = ss.insertSheet(name); sh.appendRow(KOPF[name]); sh.setFrozenRows(1);
+  }
   if (!sh) throw new Error('Bitte zuerst setup() ausführen.');
   return sh;
 }
