@@ -72,9 +72,10 @@ function bildFeld(node, fileId, w) {
 }
 
 /* ---------- Übersicht ---------- */
+let ERSTER_START = true;
 async function ladeListe() {
   $('liste').innerHTML = '<p class="laden lbl">Lade Galerien …</p>';
-  try { GALERIEN = await api('liste'); zeigeListe(); }
+  try { GALERIEN = await api('liste'); zeigeListe(); if (ERSTER_START) { ERSTER_START = false; fortsetzen(); } }
   catch (e) { $('liste').innerHTML = ''; const p = el('p', 'fehlerzeile', 'Konnte Galerien nicht laden: ' + e.message); $('liste').appendChild(p); }
 }
 function zeigeListe() {
@@ -134,7 +135,7 @@ document.addEventListener('click', e => { if (!e.target.closest('.menu') && !e.t
 
 /* ---------- Galerie ---------- */
 function oeffne(g) {
-  if (!$('upBox').classList.contains('laeuft')) $('upBox').hidden = true;
+  if (!LAEUFT) $('upBox').hidden = true;
   AKTIV = g; FILTER = 'alle';
   document.querySelectorAll('.seg button').forEach(x => x.classList.toggle('an', x.dataset.f === 'alle'));
   $('vUebersicht').hidden = true; $('vDetail').hidden = false;
@@ -241,60 +242,156 @@ async function uploadToken() {
   UP = { token: r.token, bis: Date.now() + 45 * 60 * 1000 };
   return UP.token;
 }
+/* Warteschlange im Browser (IndexedDB): überlebt Neuladen, Absturz und
+   das Wegwischen der App. Beim nächsten Öffnen geht der Upload weiter. */
+const Q = {
+  db: null,
+  oeffne() {
+    if (this.db) return Promise.resolve(this.db);
+    return new Promise((ok, nein) => {
+      const r = indexedDB.open('fotr-upload', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('auftraege', { keyPath: 'key' });
+      r.onsuccess = () => ok(this.db = r.result);
+      r.onerror = () => nein(r.error);
+    });
+  },
+  async tx(modus, fn) {
+    const db = await this.oeffne();
+    return new Promise((ok, nein) => {
+      const t = db.transaction('auftraege', modus), st = t.objectStore('auftraege');
+      let erg; const r = fn(st); if (r) r.onsuccess = () => { erg = r.result; };
+      t.oncomplete = () => ok(erg); t.onerror = () => nein(t.error); t.onabort = () => nein(t.error || new Error('Speicher voll'));
+    });
+  },
+  alle() { return this.tx('readonly', st => st.getAll()).then(a => (a || []).sort((x, y) => x.key - y.key)); },
+  rein(a) { return this.tx('readwrite', st => st.put(a)); },
+  raus(key) { return this.tx('readwrite', st => st.delete(key)); }
+};
+let LAEUFT = false, SPEICHER_OK = true;
+const LOKAL = []; // Rückfall, falls der Browser keinen Zwischenspeicher erlaubt
+
 async function hochladen(liste) {
   if (!ORD) return;
   const dateien = [].filter.call(liste, f => /^image\//.test(f.type) || /\.(jpe?g|png|heic|webp|tiff?)$/i.test(f.name));
   if (!dateien.length) return toast('Keine Bilddateien gefunden');
-  const ziel = ORD.id, gal = AKTIV;
-  let token;
-  try { token = await uploadToken(); } catch (e) { return fehler(e); }
-  const platz = dateien.map(f => ({ id: 'tmp' + Math.random(), name: f.name, local: URL.createObjectURL(f), lade: 0, datei: f, groesse: f.size || 1 }));
-  ORD.fotos = platz.concat(ORD.fotos); zeigeFotos();
-  let ok = 0, fehl = 0, i = 0;
-  const start = Date.now(), gesamt = platz.reduce((s, p) => s + p.groesse, 0);
-  const box = $('upBox');
-  clearTimeout(box._weg);
-  box.hidden = false; box.className = 'upload laeuft';
+  let n = Date.now();
+  const neu = dateien.map(f => ({ key: n++, galerieId: AKTIV.id, galerieName: AKTIV.name, folderId: ORD.id, name: f.name, typ: f.type || 'image/jpeg', groesse: f.size || 1, blob: f }));
+  $('upBox').hidden = false; $('upBox').className = 'upload laeuft'; $('upText').textContent = 'Bereite vor …'; $('upMeta').textContent = '';
+  for (const a of neu) {
+    if (SPEICHER_OK) {
+      try { await Q.rein(a); continue; } catch (e) { SPEICHER_OK = false; }
+    }
+    LOKAL.push(a);
+  }
+  if (!SPEICHER_OK) toast('Zwischenspeicher voll: Bitte die Seite während dieses Uploads nicht neu laden.');
+  verarbeite();
+}
+
+async function offeneAuftraege() {
+  let a = [];
+  try { a = await Q.alle(); } catch (e) { SPEICHER_OK = false; }
+  return a.concat(LOKAL.filter(l => !a.some(x => x.key === l.key)));
+}
+async function erledigt(a) {
+  const i = LOKAL.indexOf(a); if (i >= 0) LOKAL.splice(i, 1);
+  try { await Q.raus(a.key); } catch (e) {}
+}
+
+async function verarbeite() {
+  if (LAEUFT) return;
+  LAEUFT = true;
+  const box = $('upBox'); clearTimeout(box._weg);
+  const start = Date.now(), fertigBytes = { v: 0 };
+  let ok = 0, fehl = 0, gesamt = 0, laufend = new Map(), gesehen = new Set();
   const mb = b => (b / 1048576).toFixed(b < 10485760 ? 1 : 0).replace('.', ',') + ' MB';
-  const balken = () => {
-    const geladen = platz.reduce((s, p) => s + (p.lade == null ? (p.fehler ? 0 : p.groesse) : p.lade * p.groesse), 0);
-    const anteil = Math.min(1, geladen / gesamt), fertig = ok + fehl;
+  const balken = async () => {
+    const offen = await offeneAuftraege();
+    offen.forEach(a => { if (!gesehen.has(a.key)) { gesehen.add(a.key); gesamt += a.groesse; } });
+    let geladen = fertigBytes.v; laufend.forEach(v => { geladen += v; });
+    const anteil = gesamt ? Math.min(1, geladen / gesamt) : 0;
+    box.hidden = false; box.className = 'upload laeuft';
     $('upBar').style.width = (anteil * 100).toFixed(1) + '%';
     $('upProz').textContent = Math.floor(anteil * 100) + '%';
-    $('upText').textContent = 'Upload · ' + Math.min(fertig + 1, platz.length) + ' von ' + platz.length;
-    const s = (Date.now() - start) / 1000, rate = geladen / Math.max(s, .5);
-    const rest = rate > 0 ? Math.round((gesamt - geladen) / rate) : 0;
-    $('upMeta').textContent = mb(geladen) + ' von ' + mb(gesamt) + (s > 2 && rest > 0 ? ' · noch ca. ' + (rest > 90 ? Math.round(rest / 60) + ' Min.' : rest + ' Sek.') : '');
+    $('upText').textContent = 'Upload · ' + Math.min(ok + fehl + 1, gesehen.size) + ' von ' + gesehen.size;
+    const s = (Date.now() - start) / 1000, rate = geladen / Math.max(s, .5), rest = rate > 0 ? Math.round((gesamt - geladen) / rate) : 0;
+    $('upMeta').textContent = mb(geladen) + ' von ' + mb(gesamt) + (s > 3 && rest > 0 ? ' · noch ca. ' + (rest > 90 ? Math.round(rest / 60) + ' Min.' : rest + ' Sek.') : '');
   };
-  balken();
-  const tick = setInterval(balken, 250);
+  await balken();
+  const tick = setInterval(balken, 300);
+  const kacheln = new Map(); // key -> Platzhalter im Raster
+
+  const zeigePlatzhalter = a => {
+    if (!ORD || ORD.id !== a.folderId || kacheln.has(a.key)) return;
+    const p = { id: 'tmp' + a.key, name: a.name, local: URL.createObjectURL(a.blob), lade: 0 };
+    kacheln.set(a.key, p); ORD.fotos.unshift(p); zeigeFotos();
+  };
+
+  let token = null;
+  const holeToken = async neu => { if (neu) UP.token = null; token = await uploadToken(); return token; };
+  try { await holeToken(); } catch (e) { clearInterval(tick); LAEUFT = false; return fehler(e); }
+
+  const inArbeit = new Set();
   async function arbeiter() {
-    while (i < platz.length) {
-      const p = platz[i++];
-      for (let versuch = 0; versuch < 2; versuch++) {
-        try {
-          const r = await FOTR.hochladen(p.datei, ziel, token, x => { p.lade = x; if (p._bar) p._bar.style.width = (x * 100) + '%'; });
-          await api('uploadFertig', { id: gal.id, folderId: ziel, fileId: r.id, name: p.name });
-          p.id = r.id; delete p.lade; delete p.datei; if (r.local) p.local = r.local;
-          if (p._bar) p._bar.parentNode.remove();
-          ok++; break;
-        } catch (e) {
-          if (e.abgelaufen && versuch === 0) { UP.token = null; token = await uploadToken(); continue; }
-          fehl++; p.fehler = e.message; if (p._bar) p._bar.style.background = 'var(--rot)'; break;
+    for (;;) {
+      const offen = (await offeneAuftraege()).filter(a => !inArbeit.has(a.key) && !a.fehler);
+      const a = offen[0]; if (!a) return;
+      inArbeit.add(a.key); laufend.set(a.key, 0); zeigePlatzhalter(a);
+      const p = kacheln.get(a.key);
+      try {
+        for (let versuch = 0; ; versuch++) {
+          try {
+            if (!a.fileId) {
+              const r = await FOTR.hochladen(a.blob, a.folderId, token, x => { laufend.set(a.key, x * a.groesse); if (p) { p.lade = x; if (p._bar) p._bar.style.width = (x * 100) + '%'; } });
+              a.fileId = r.id; if (r.local && p) p.local = r.local;
+              const i = LOKAL.indexOf(a); if (i < 0) { try { await Q.rein(a); } catch (e) {} }
+            }
+            await api('uploadFertig', { id: a.galerieId, folderId: a.folderId, fileId: a.fileId, name: a.name });
+            break;
+          } catch (e) {
+            if (e.abgelaufen && versuch === 0) { await holeToken(true); continue; }
+            if (versuch < 2 && !/gehört nicht|nicht gefunden/i.test(e.message)) { await new Promise(r => setTimeout(r, 1500 * (versuch + 1))); continue; }
+            throw e;
+          }
         }
+        ok++; fertigBytes.v += a.groesse; laufend.delete(a.key);
+        await erledigt(a);
+        if (p) { p.id = a.fileId; delete p.lade; if (p._bar) p._bar.parentNode.remove(); }
+      } catch (e) {
+        fehl++; laufend.delete(a.key); a.fehler = e.message;
+        await erledigt(a);
+        if (p && ORD) { ORD.fotos = ORD.fotos.filter(x => x !== p); }
+        console.error('Upload fehlgeschlagen:', a.name, e);
       }
     }
   }
   await Promise.all([arbeiter(), arbeiter(), arbeiter()]);
-  clearInterval(tick); balken();
+  clearInterval(tick); await balken();
+  if (ORD) zeigeFotos();
   box.className = 'upload ' + (fehl ? 'fehler' : 'fertig');
+  $('upBar').style.width = '100%';
   $('upText').textContent = fehl ? 'Upload beendet' : 'Upload fertig';
   $('upMeta').textContent = ok + ' hochgeladen' + (fehl ? ' · ' + fehl + ' fehlgeschlagen' : '') + ' · ' + mb(gesamt);
   box._weg = setTimeout(() => { box.hidden = true; }, fehl ? 12000 : 4000);
-  ORD.fotos = ORD.fotos.filter(p => !p.fehler);
-  if (AKTIV === gal && ORD.id === ziel) zeigeFotos();
-  toast(fehl ? ok + ' hochgeladen, ' + fehl + ' fehlgeschlagen' : ok + (ok > 1 ? ' Fotos' : ' Foto') + ' hochgeladen');
+  LAEUFT = false;
+  // Falls während des Abschlusses neue Dateien dazukamen
+  if ((await offeneAuftraege()).length) verarbeite();
 }
+
+/** Nach dem Neuladen: offene Uploads finden, Galerie öffnen und weitermachen. */
+async function fortsetzen() {
+  let offen = [];
+  try { offen = await Q.alle(); } catch (e) { return; }
+  if (!offen.length) return;
+  const a = offen[0];
+  toast(offen.length + (offen.length > 1 ? ' Fotos werden' : ' Foto wird') + ' weiter hochgeladen');
+  AKTIV = GALERIEN.find(g => g.id === a.galerieId) || { id: a.galerieId, name: a.galerieName, folderId: a.folderId, flags: {} };
+  $('vUebersicht').hidden = true; $('vDetail').hidden = false;
+  $('dTitel').textContent = AKTIV.name;
+  await ladeOrdner(a.folderId);
+  verarbeite();
+}
+// Wenn die App aus dem Hintergrund zurückkommt (iPhone), hängende Uploads wieder anstoßen
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !LAEUFT && TOKEN) offeneAuftraege().then(o => { if (o.length) verarbeite(); }); });
 $('datei').onchange = function () { hochladen(this.files); this.value = ''; };
 const drop = $('drop');
 const hatDateien = ev => ev.dataTransfer && [].indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0;
