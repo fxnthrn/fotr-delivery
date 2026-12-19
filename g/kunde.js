@@ -7,7 +7,10 @@ const toast = t => { const x = document.createElement('div'); x.className = 'toa
 
 const CODE = decodeURIComponent(location.hash.slice(1) || (FOTR.demo ? 'demo' : ''));
 let TOKEN = null; try { TOKEN = sessionStorage.getItem('fotr-k:' + CODE); } catch (e) {}
-let G = null, TABS = [], TAB = 0, FILTER = 'alle', LISTE = [], POS = 0, BEW = {};
+let G = null, TABS = [], TAB = 0, FILTER = 'alle', LISTE = [], POS = 0, BEW = {}, WAHL = false;
+const AUSWAHL = new Set();
+const DL_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg>';
+const HAKEN = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 12l5 5 9-10"/></svg>';
 
 /* ---------- Zugang ---------- */
 function tor(text) {
@@ -63,8 +66,9 @@ function zeigeGalerie() {
     .forEach(t => { const s = document.createElement('span'); s.textContent = t; $('#galMeta').append(s); });
   $('#gueltig').textContent = l.gueltigBis ? 'Link gültig bis ' + fmt(l.gueltigBis) : '';
   $('#dlAll').hidden = !l.download;
+  $('#btnWahl').hidden = !l.download;
   $('#seg').hidden = !l.bewertung;
-  $('#info').textContent = (l.bewertung ? 'Vergib Sterne für deine Lieblingsbilder. Ich sehe deine Auswahl direkt. ' : '') + (l.download ? 'Über den Pfeil lädst du Bilder in voller Auflösung herunter.' : '');
+  $('#info').textContent = (l.bewertung ? 'Vergib Sterne für deine Lieblingsbilder. Ich sehe deine Auswahl direkt. ' : '') + (l.download ? 'Der Pfeil auf jedem Bild lädt es in voller Auflösung herunter. Mit „Auswählen“ lädst du mehrere auf einmal.' : '');
   const t = $('#tabs'); t.innerHTML = '';
   t.parentElement.parentElement.hidden = false;
   TABS.forEach((x, i) => {
@@ -84,8 +88,9 @@ function zeichne() {
   const alle = TABS[TAB].fotos;
   LISTE = FILTER === 'bewertet' ? alle.filter(f => BEW[f.id]) : alle;
   if (!LISTE.length) { const p = document.createElement('p'); p.className = 'leer'; p.textContent = 'Hier hast du noch nichts bewertet.'; r.append(p); return; }
+  r.classList.toggle('waehlen', WAHL);
   LISTE.forEach((f, i) => {
-    const k = document.createElement('div'); k.className = 'kachel';
+    const k = document.createElement('div'); k.className = 'kachel' + (AUSWAHL.has(f.id) ? ' gewaehlt' : '');
     k.style.backgroundImage = 'url("' + FOTR.bild(f.id, 700) + '")';
     k.setAttribute('role', 'button'); k.tabIndex = 0; k.setAttribute('aria-label', 'Foto ' + (alle.indexOf(f) + 1) + ' öffnen');
     const nr = document.createElement('span'); nr.className = 'nr lbl'; nr.textContent = String(alle.indexOf(f) + 1).padStart(3, '0'); k.append(nr);
@@ -100,7 +105,14 @@ function zeichne() {
       k.append(st);
       if (BEW[f.id]) { const bd = document.createElement('span'); bd.className = 'badge'; bd.textContent = '★'.repeat(BEW[f.id]); k.append(bd); }
     }
-    k.onclick = () => oeffne(i);
+    if (G.link.download) {
+      const d = document.createElement('button'); d.className = 'dl'; d.innerHTML = DL_ICON;
+      d.setAttribute('aria-label', 'Foto ' + (alle.indexOf(f) + 1) + ' herunterladen');
+      d.onclick = e => { e.stopPropagation(); einzeln(f, d); };
+      k.append(d);
+      const h = document.createElement('span'); h.className = 'haken'; h.innerHTML = HAKEN; k.append(h);
+    }
+    k.onclick = () => { if (WAHL) waehle(f, k); else oeffne(i); };
     k.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); oeffne(i); } };
     r.append(k);
   });
@@ -118,12 +130,104 @@ function bewerte(f, n) {
 }
 $('#seg').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; FILTER = b.dataset.f; zeichne(); });
 $('#runter').onclick = () => $('#leiste').scrollIntoView({ behavior: 'smooth' });
+/* ---------- Download ---------- */
+const istTouch = matchMedia('(hover:none)').matches;
+let BEREIT = null;
+function sichern(blob, name) {
+  const file = new File([blob], name, { type: blob.type || 'application/octet-stream' });
+  // iPhone/iPad: Teilen-Menü bietet „Bild sichern“ (Fotos) bzw. „In Dateien sichern“
+  if (istTouch && navigator.canShare && navigator.canShare({ files: [file] })) {
+    BEREIT = file;
+    $('#shName').textContent = name;
+    $('#shTeilen').textContent = /^image\//.test(file.type) ? 'In Fotos sichern' : 'Sichern oder teilen';
+    $('#sheet').hidden = false;
+    return;
+  }
+  alsDatei(blob, name);
+}
+function alsDatei(blob, name) {
+  const u = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = u; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 60000);
+}
+$('#shTeilen').onclick = () => {
+  const f = BEREIT; $('#sheet').hidden = true;
+  navigator.share({ files: [f] }).catch(e => { if (e.name !== 'AbortError') alsDatei(f, f.name); });
+};
+$('#shDatei').onclick = () => { $('#sheet').hidden = true; if (BEREIT) alsDatei(BEREIT, BEREIT.name); };
+$('#shZu').onclick = () => { $('#sheet').hidden = true; };
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') $('#sheet').hidden = true; });
+
+async function einzeln(f, knopf) {
+  if (knopf && knopf.classList.contains('laedt')) return;
+  if (knopf) knopf.classList.add('laedt');
+  try { const d = await FOTR.datei(TOKEN, f.id); sichern(d.blob, d.name || f.name || 'foto.jpg'); }
+  catch (e) { toast('Download fehlgeschlagen: ' + e.message); }
+  finally { if (knopf) knopf.classList.remove('laedt'); }
+}
+
+/* Auswahl */
+function auswahlModus(an) {
+  WAHL = an; if (!an) AUSWAHL.clear();
+  $('#btnWahl').classList.toggle('an', an);
+  $('#btnWahl').querySelector('span').textContent = an ? 'Fertig' : 'Auswählen';
+  $('#wahlBar').hidden = !an; document.body.classList.toggle('mitbar', an);
+  zeichne(); leiste();
+}
+function waehle(f, k) {
+  if (AUSWAHL.has(f.id)) AUSWAHL.delete(f.id); else AUSWAHL.add(f.id);
+  k.classList.toggle('gewaehlt', AUSWAHL.has(f.id)); leiste();
+}
+function leiste() {
+  $('#wbZahl').textContent = AUSWAHL.size;
+  $('#wbText').textContent = AUSWAHL.size === 1 ? 'Foto ausgewählt' : 'Fotos ausgewählt';
+  $('#wbDl').disabled = !AUSWAHL.size || LAEDT;
+}
+$('#btnWahl').onclick = () => auswahlModus(!WAHL);
+$('#wbZu').onclick = () => auswahlModus(false);
+$('#wbAlle').onclick = () => { LISTE.forEach(f => AUSWAHL.add(f.id)); zeichne(); leiste(); };
+$('#wbKeine').onclick = () => { AUSWAHL.clear(); zeichne(); leiste(); };
+$('#wbDl').onclick = () => mehrere(TABS.flatMap(t => t.fotos).filter(f => AUSWAHL.has(f.id)));
 $('#dlAll').onclick = () => {
   if (!TABS.length) return;
-  // Drive bietet für freigegebene Ordner „Alle herunterladen“ als ZIP an
-  window.open(FOTR.ordnerLink(TABS[TAB].id), '_blank');
+  if (!WAHL) auswahlModus(true);
+  TABS[TAB].fotos.forEach(f => AUSWAHL.add(f.id)); zeichne(); leiste();
+  mehrere(TABS[TAB].fotos);
 };
-$('#dlAll').title = 'Ordner in Google Drive öffnen und dort alle als ZIP herunterladen';
+
+let LAEDT = false;
+async function mehrere(liste) {
+  if (!liste.length || LAEDT) return;
+  if (liste.length === 1) return einzeln(liste[0]);
+  LAEDT = true; leiste(); $('#wahlBar').classList.add('laedt');
+  const spur = $('#wbSpur'); spur.hidden = false; $('#wbBar').style.width = '0%';
+  const dateien = {}, namen = new Set(); let fertig = 0, fehl = 0, i = 0;
+  const eindeutig = n => { let x = n, k = 2; while (namen.has(x.toLowerCase())) x = n.replace(/(\.[^.]+)?$/, ' (' + k++ + ')$1'); namen.add(x.toLowerCase()); return x; };
+  $('#wbText').textContent = 'Lade 0 von ' + liste.length + ' …';
+  async function arbeiter() {
+    while (i < liste.length) {
+      const f = liste[i++];
+      try {
+        const d = await FOTR.datei(TOKEN, f.id);
+        dateien[eindeutig(d.name || f.name || ('foto-' + i + '.jpg'))] = [new Uint8Array(await d.blob.arrayBuffer()), { level: 0 }];
+      } catch (e) { fehl++; console.error(e); }
+      fertig++;
+      $('#wbBar').style.width = (fertig / liste.length * 100) + '%';
+      $('#wbText').textContent = 'Lade ' + fertig + ' von ' + liste.length + ' …';
+    }
+  }
+  try {
+    await Promise.all([arbeiter(), arbeiter(), arbeiter()]);
+    if (!Object.keys(dateien).length) throw new Error('Keine Datei geladen');
+    $('#wbText').textContent = 'Packe ZIP …';
+    await new Promise(r => setTimeout(r, 30));
+    const zip = fflate.zipSync(dateien);
+    const name = (G.name + (TABS.length > 1 ? ' – ' + TABS[TAB].name : '')).replace(/[\\/:*?"<>|]+/g, '-') + '.zip';
+    sichern(new Blob([zip], { type: 'application/zip' }), name);
+    toast(fehl ? (liste.length - fehl) + ' Fotos gepackt, ' + fehl + ' fehlgeschlagen' : liste.length + ' Fotos als ZIP bereit');
+  } catch (e) { toast('Download fehlgeschlagen: ' + e.message); }
+  finally { LAEDT = false; spur.hidden = true; $('#wahlBar').classList.remove('laedt'); leiste(); }
+}
 
 /* ---------- Vollbild ---------- */
 const spur = $('#spur');
@@ -149,8 +253,6 @@ function aktual() {
   const f = LISTE[POS]; if (!f) return;
   vorladen();
   $('#lbZahl').textContent = (POS + 1) + ' / ' + LISTE.length;
-  $('#lbDl').href = FOTR.original(f.id);
-  $('#lbDl').setAttribute('download', f.name || 'foto.jpg');
   sterneLb();
 }
 function sterneLb() {
@@ -163,6 +265,7 @@ function sterneLb() {
 }
 let tmr; spur.addEventListener('scroll', () => { clearTimeout(tmr); tmr = setTimeout(() => { const p = Math.round(spur.scrollLeft / spur.clientWidth); if (p !== POS) { POS = p; aktual(); } }, 60); }, { passive: true });
 const geh = d => { const p = Math.max(0, Math.min(LISTE.length - 1, POS + d)); spur.scrollTo({ left: p * spur.clientWidth, behavior: 'smooth' }); };
+$('#lbDl').onclick = () => { const f = LISTE[POS]; if (f) einzeln(f, $('#lbDl')); };
 $('#lbL').onclick = () => geh(-1); $('#lbR').onclick = () => geh(1);
 function zu() { $('#lb').hidden = true; document.body.style.overflow = ''; zeichne(); }
 $('#lbZu').onclick = zu;

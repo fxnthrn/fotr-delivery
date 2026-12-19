@@ -27,6 +27,16 @@
           throw e;
         });
     },
+    // Holt ein Original über das Apps Script (Download direkt auf der Seite).
+    datei: function (token, fileId) {
+      if (DEMO) return fetch(demoBild(fileId)).then(function (r) { return r.blob(); })
+        .then(function (b) { return { blob: b, name: 'FOTR-' + fileId + '.jpg' }; });
+      return window.FOTR.api('datei', { token: token, fileId: fileId }).then(function (d) {
+        var bin = atob(d.daten), n = bin.length, u = new Uint8Array(n);
+        for (var i = 0; i < n; i++) u[i] = bin.charCodeAt(i);
+        return { blob: new Blob([u], { type: d.typ || 'image/jpeg' }), name: d.name };
+      });
+    },
     // Lädt eine Datei direkt in einen Drive-Ordner. fortschritt(0..1)
     hochladen: function (datei, folderId, token, fortschritt) {
       if (DEMO) return new Promise(function (ok) {

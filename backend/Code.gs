@@ -143,6 +143,16 @@ const OEFFENTLICH = {
     };
   },
 
+  /** Original eines Fotos für den Download direkt auf der Seite (nur wenn der Link Download erlaubt). */
+  datei(r) {
+    const { link, gal } = kundeAus(r.token);
+    if (!link.download) throw new Error('Download ist für diesen Link ausgeschaltet.');
+    if (!inBaum(baumVon(gal), String(r.fileId)) && !istDateiInGalerie(r.fileId, gal)) throw new Error('Foto gehört nicht zur Galerie.');
+    const f = DriveApp.getFileById(r.fileId);
+    const b = f.getBlob();
+    return { name: f.getName(), typ: b.getContentType(), daten: Utilities.base64Encode(b.getBytes()) };
+  },
+
   bewerten(r) {
     const { link, gal } = kundeAus(r.token);
     if (!link.bewertung) throw new Error('Bewerten ist für diesen Link ausgeschaltet.');
@@ -443,6 +453,10 @@ function baumVon(gal) {
   const baum = bau(DriveApp.getFolderById(gal.folderId), 0);
   try { cache.put(key, JSON.stringify(baum), 21600); } catch (e) { /* zu groß für den Cache */ }
   return baum;
+}
+
+function inBaum(o, id) {
+  return o.fotos.some(f => f.id === id) || o.unter.some(u => inBaum(u, id));
 }
 
 function version(id) {
